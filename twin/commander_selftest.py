@@ -285,10 +285,16 @@ class SelfTest:
                     f"Haptic: robot mode haptic, the controller receives the error ({st.get('max_error', 0):.3f} rad, "
                     f"torque {st.get('max_tau', 0):.1f} N*m), bar '{c.panel.lbl_activity.text}', '{c.panel.lbl_contact.text}'")
         c.panel.forces_model.set_value(True)  # Forces overlay: the simulated contacts in Haptic
-        ok = yield from self._wait(lambda: len(c.forces.contacts) > 0 and c.forces.drawn["points"] > 0, 3.0)
+        ok = yield from self._wait(lambda: len(c.forces.contacts) > 0 and c.forces.shown["disks"] > 0, 3.0)
         yield
-        self._check(ok and c.panel.sec_contacts.visible and c.panel.lbl_contacts.text.startswith("Sim contacts:"),
-                    f"Forces in Haptic: contact spots where the box blocks the arm ({c.panel.lbl_contacts.text})")
+        zones = list(c.forces.zones)
+        disk0 = c.stage.GetPrimAtPath("/World/forces_viz/disk0")
+        disk_vis = UsdGeom.Imageable(disk0).ComputeVisibility() == UsdGeom.Tokens.inherited
+        on_box = bool(zones) and abs(zones[0][0][2] - top) < 0.03
+        self._check(ok and disk_vis and on_box and len(zones) <= len(c.forces.contacts)
+                    and c.panel.sec_contacts.visible and c.panel.lbl_contacts.text.startswith("Sim contacts:"),
+                    f"Forces in Haptic: {len(c.forces.contacts)} contact points merged into {len(zones)} disk(s) on the box top "
+                    f"({c.panel.lbl_contacts.text})")
         if os.environ.get("TWIN_UI_SCREENSHOT_HAPTIC"):  # whole window in contact (UI drawn only with --livestream)
             yield from self._wait(lambda: False, 0.8)
             import omni.renderer_capture
@@ -398,13 +404,14 @@ class SelfTest:
             yield
             if "J4 8.0" in c.forces.peak_text:
                 break
-        yield from self._wait(lambda: c.forces.drawn["lines"] == 3, 2.0)
+        yield from self._wait(lambda: c.forces.shown["arrow"], 2.0)
+        arrow_vis = UsdGeom.Imageable(c.stage.GetPrimAtPath("/World/forces_viz/arrow")).ComputeVisibility() == UsdGeom.Tokens.inherited
         expected = colormap((8.0 - 0.5) / (15.0 - 0.5))
         col4, col1 = c.forces.colors.get("fr3_link4"), c.forces.colors.get("fr3_link1")
         self._check(c.forces.kind == KINDS[0] and "J4 8.0" in c.forces.peak_text and bound("fr3_link4") == ["/World/Looks/forces/fr3_link4"]
                     and col4 is not None and max(abs(a - b) for a, b in zip(col4, expected)) < 0.02 and col1 == colormap(0.0)
-                    and c.forces.drawn["lines"] == 3,
-                    f"External force: link 4 tinted for 8 N*m on J4, others at 0, gripper arrow drawn ({c.panel.lbl_peak.text})")
+                    and c.forces.shown["arrow"] and arrow_vis,
+                    f"External force: link 4 tinted for 8 N*m on J4, others at 0, gripper arrow shown ({c.panel.lbl_peak.text})")
         if os.environ.get("TWIN_UI_SCREENSHOT_FORCES"):
             yield from self._wait(lambda: False, 0.8)
             import omni.renderer_capture
@@ -420,13 +427,13 @@ class SelfTest:
             if "J2 34 %" in c.forces.peak_text:
                 break
         yield
-        self._check(c.forces.kind == KINDS[1] and "J2 34 %" in c.forces.peak_text and c.forces.drawn["lines"] == 0
+        self._check(c.forces.kind == KINDS[1] and "J2 34 %" in c.forces.peak_text and not c.forces.shown["arrow"]
                     and c.panel.lbl_legend_hi.text == "100 %",
                     f"Joint load: peak joint and percentage, no arrow ({c.panel.lbl_peak.text})")
         c.panel.forces_model.set_value(False)
         yield
         yield
-        self._check(bound("fr3_link4") == [] and c.forces.drawn == {"lines": 0, "points": 0} and c.panel.lbl_peak.text == "Off",
+        self._check(bound("fr3_link4") == [] and c.forces.shown == {"arrow": False, "disks": 0} and c.panel.lbl_peak.text == "Off",
                     "Forces off: tint materials unbound (the arm's own look) and nothing drawn")
         send(ext=[0] * 7, load=[0] * 7, force=[0, 0, 0])
         c.select_mode("plan")

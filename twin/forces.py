@@ -6,12 +6,15 @@ Two views of the real robot, available in every mode:
                   Franka measures torque per joint, not where on the arm a push lands: a push on link 5
                   shows on joints 1-5, so the colours tell how much each joint feels, not the exact spot.
   Joint load      each link i is coloured by |measured torque of joint i| / its torque limit.
-Haptic mode adds the simulated contacts: a spot at every point where the simulated arm touches a
-scene object, sized and coloured by the contact force, with a short line along the contact normal.
+Haptic mode adds the simulated contacts: the contact points where the simulated arm touches a scene
+object are grouped by distance (points closer than CLUSTER_RADIUS join one group), and every group is
+shown as a disk lying on the touched surface, sized by the group's spread and coloured by its total
+force. One touch = one disk; two parts of the arm touching = two disks.
 
 Real data comes from franka_robot_state_broadcaster (fr3_twin_bringup sets its convenience topics to
 50 Hz). Links are tinted with one material per link bound with strongerThanDescendants on the link
-prim; turning the overlay off removes those bindings and the arm's own materials show again.
+prim; turning the overlay off removes those bindings and the arm's own materials show again. The arrow
+and the disks are plain USD shapes (no physics) under /World/forces_viz, hidden when not in use.
 """
 
 from __future__ import annotations
@@ -33,8 +36,15 @@ EXT_NOISE = 0.5        # N*m: smaller external torques are shown as none (estima
 FORCE_FULL = 30.0      # N: gripper external force shown fully red; also the arrow scale reference
 FORCE_MIN = 2.0        # N: no gripper arrow below this
 ARROW_PER_N = 0.01     # m of arrow per N
-ARROW_MAX = 0.30       # m
+ARROW_MIN, ARROW_MAX = 0.10, 0.30  # m
+ARROW_SHAFT_R = 0.010  # m
+ARROW_HEAD_R, ARROW_HEAD_LEN = 0.028, 0.06  # m
 CONTACT_FULL = 200.0   # N: simulated contact force shown fully red (the sim arm's drives push hard)
+DISK_MIN_R, DISK_MAX_R = 0.045, 0.15  # m: disk radius = DISK_MIN_R + the zone's spread, capped
+CLUSTER_RADIUS = 2 * DISK_MIN_R  # m: contact points closer than this (their disks would overlap) are one zone
+DISK_THICK = 0.006     # m (centred on the surface, so it shows on both sides)
+DISK_POOL = 8          # at most this many disks
+CONTACT_HOLD = 0.15    # s: keep the disks this long after the contact report goes quiet (no flicker)
 KINDS = ("External force", "Joint load")
 ARM_LINKS = [f"fr3_link{i}" for i in range(1, 8)]              # link i <- joint i
 HAND_LINKS = ["fr3_link8", "fr3_hand", "fr3_leftfinger", "fr3_rightfinger"]
@@ -52,8 +62,57 @@ def colormap(v: float) -> tuple:
     return STOPS[-1][1]
 
 
+def cluster_contacts(contacts: list, radius: float = CLUSTER_RADIUS) -> list:
+    """Group (position, normal, force) contacts: points within `radius` of each other (chained) are one zone.
+
+    Returns [(centre, normal, total force, spread)] sorted by force, largest first; centre and normal are
+    force-weighted (normals sign-aligned first: only the surface's axis matters).
+    """
+    n = len(contacts)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    pos = np.array([c[0] for c in contacts]).reshape(-1, 3)
+    for i in range(n):
+        d = np.linalg.norm(pos[i + 1:] - pos[i], axis=1)
+        for j in np.nonzero(d < radius)[0]:
+            parent[find(i + 1 + int(j))] = find(i)
+    groups: dict = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(i)
+    zones = []
+    for idx in groups.values():
+        f = np.array([max(contacts[i][2], 0.0) for i in idx])
+        w = f + 1e-3  # zero-force points still count for the position
+        centre = (pos[idx] * w[:, None]).sum(0) / w.sum()
+        ref = np.asarray(contacts[idx[0]][1], dtype=float)
+        nsum = np.zeros(3)
+        for k, i in enumerate(idx):
+            nv = np.asarray(contacts[i][1], dtype=float)
+            nsum += w[k] * (nv if np.dot(nv, ref) >= 0 else -nv)
+        nn = np.linalg.norm(nsum)
+        normal = nsum / nn if nn > 1e-9 else np.array([0.0, 0.0, 1.0])
+        spread = float(np.max(np.linalg.norm(pos[idx] - centre, axis=1)))
+        zones.append((centre, normal, float(f.sum()), spread))
+    zones.sort(key=lambda z: -z[2])
+    return zones
+
+
+def _z_to(d: np.ndarray) -> Gf.Quatd:
+    """Rotation taking +Z to the unit vector d."""
+    if d[2] < -0.9999:
+        return Gf.Quatd(0.0, 1.0, 0.0, 0.0)  # 180 deg about X
+    return Gf.Rotation(Gf.Vec3d(0.0, 0.0, 1.0), Gf.Vec3d(*map(float, d))).GetQuat()
+
+
 class ForceOverlay:
-    def __init__(self, stage, node, robot_path: str, world_T_base: np.ndarray, model, looks: str = "/World/Looks/forces"):
+    def __init__(self, stage, node, robot_path: str, world_T_base: np.ndarray, model, looks: str = "/World/Looks/forces",
+                 viz: str = "/World/forces_viz"):
         self.stage, self.robot_path, self.world_T_base, self.model = stage, robot_path, world_T_base, model
         self.enabled, self.kind, self.contacts_enabled = False, KINDS[0], True
         self.physics_dt = 1.0 / 240.0
@@ -76,11 +135,13 @@ class ForceOverlay:
             mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
             self.materials[link], self.shaders[link] = mat, shader
         self.bound = False
-        self._draw = None
-        self.drawn = {"lines": 0, "points": 0}
+        self._build_shapes(viz, looks)
+        self.shown = {"arrow": False, "disks": 0}
         # what the panel shows
         self.peak_text, self.contact_text = "", ""
-        self.contacts: list[tuple] = []  # (position, normal, force N) of the last frame
+        self.contacts: list[tuple] = []  # (position, normal, force N) of the last report
+        self.zones: list[tuple] = []     # (centre, normal, force N, spread m) shown as disks
+        self._contact_time = 0.0
 
     # ------------------------------------------------------------------ inputs
     @staticmethod
@@ -110,7 +171,8 @@ class ForceOverlay:
     def update(self, q_real: np.ndarray | None, haptic: bool) -> None:
         if not self.enabled:
             self._unbind()
-            self._clear_draw()
+            self._show_arrow(None)
+            self._show_disks([])
             self.peak_text = self.contact_text = ""
             return
         self._bind()
@@ -118,16 +180,15 @@ class ForceOverlay:
         for link in ARM_LINKS + HAND_LINKS:
             v = values.get(link)
             self._set_color(link, NEUTRAL if v is None else colormap(v))
-        lines, points = [], []
+        arrow = None
         if self.kind == KINDS[0] and q_real is not None and self.wrench is not None and self._fresh(self.wrench_time):
-            lines += self._gripper_arrow(q_real)
+            arrow = self._gripper_arrow(q_real)
+        self._show_arrow(arrow)
         if haptic and self.contacts_enabled:
-            c_lines, c_points = self._contact_spots()
-            lines += c_lines
-            points += c_points
+            self._show_disks(self._contact_zones())
         else:
-            self.contacts, self.contact_text = [], ""
-        self._redraw(lines, points)
+            self.contacts, self.zones, self.contact_text = [], [], ""
+            self._show_disks([])
 
     def _link_values(self) -> dict:
         out = {}
@@ -157,22 +218,18 @@ class ForceOverlay:
             self.peak_text = f"Peak J{i + 1} {v[i] * 100:.0f} % ({abs(self.load[i]):.1f} of {JOINT_LIMIT[i]:.0f} N*m)"
         return out
 
-    def _gripper_arrow(self, q_real: np.ndarray) -> list:
+    def _gripper_arrow(self, q_real: np.ndarray):
+        """(start, unit direction, length, colour) of the gripper force arrow, or None."""
         f = self.wrench
         n = float(np.linalg.norm(f))
         if n < FORCE_MIN:
-            return []
-        R = self.world_T_base[:3, :3]
+            return None
         start = (self.world_T_base @ self.model.tcp(q_real))[:3, 3]  # from the gripper, along the force on it
-        d = R @ (f / n)
-        tip = start + d * min(ARROW_MAX, n * ARROW_PER_N)
-        color = (*colormap((n - FORCE_MIN) / (FORCE_FULL - FORCE_MIN)), 1.0)
-        side = np.cross(d, [0.0, 0.0, 1.0] if abs(d[2]) < 0.9 else [1.0, 0.0, 0.0])
-        side = side / np.linalg.norm(side) * 0.025
-        head = tip - d * 0.04
-        return [(start, tip, color, 10.0), (tip, head + side, color, 10.0), (tip, head - side, color, 10.0)]
+        d = self.world_T_base[:3, :3] @ (f / n)
+        length = float(np.clip(n * ARROW_PER_N, ARROW_MIN, ARROW_MAX))
+        return start, d, length, colormap((n - FORCE_MIN) / (FORCE_FULL - FORCE_MIN))
 
-    def _contact_spots(self):
+    def _contact_zones(self) -> list:
         from omni.physx import get_physx_simulation_interface
 
         report = get_physx_simulation_interface().get_contact_report()
@@ -190,19 +247,16 @@ class ForceOverlay:
                 force = float(np.linalg.norm(imp)) / self.physics_dt
                 contacts.append((np.array([c.position[0], c.position[1], c.position[2]]),
                                  np.array([c.normal[0], c.normal[1], c.normal[2]]), force))
-        self.contacts = contacts
-        if not contacts:
+        now = time.monotonic()
+        if contacts:
+            self.contacts, self.zones, self._contact_time = contacts, cluster_contacts(contacts), now
+        elif now - self._contact_time > CONTACT_HOLD:
+            self.contacts, self.zones = [], []
+        if not self.zones:
             self.contact_text = "Sim contacts: none"
-            return [], []
-        fmax = max(f for _, _, f in contacts)
-        self.contact_text = f"Sim contacts: {len(contacts)}, max {fmax:.0f} N"
-        lines, points = [], []
-        for p, nrm, f in contacts:
-            color = (*colormap(f / CONTACT_FULL), 1.0)
-            v = min(1.0, f / CONTACT_FULL)
-            points.append((p, color, 18.0 + 30.0 * v))
-            lines.append((p, p + nrm * (0.02 + 0.06 * v), color, 6.0))
-        return lines, points
+        else:
+            self.contact_text = f"Sim contacts: {len(self.zones)} zone(s), max {self.zones[0][2]:.0f} N"
+        return self.zones
 
     # ------------------------------------------------------------------ USD / drawing
     def _bind(self) -> None:
@@ -232,33 +286,102 @@ class ForceOverlay:
         glow = 0.0 if color == NEUTRAL else 0.25
         self.shaders[link].GetInput("emissiveColor").Set(Gf.Vec3f(*color) * glow)
 
-    def _drawer(self):
-        if self._draw is None:
-            from isaacsim.core.utils.extensions import enable_extension
+    def _material(self, path: str):
+        mat = UsdShade.Material.Define(self.stage, path)
+        shader = UsdShade.Shader.Define(self.stage, f"{path}/shader")
+        shader.CreateIdAttr("UsdPreviewSurface")
+        shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*NEUTRAL))
+        shader.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.0, 0.0, 0.0))
+        shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.4)
+        mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+        return mat, shader
 
-            enable_extension("isaacsim.util.debug_draw")
-            from isaacsim.util.debug_draw import _debug_draw
+    @staticmethod
+    def _xform_ops(prim, scale: bool = False):
+        x = UsdGeom.Xformable(prim)
+        x.ClearXformOpOrder()
+        ops = [x.AddTranslateOp(), x.AddOrientOp(UsdGeom.XformOp.PrecisionDouble)]
+        if scale:
+            ops.append(x.AddScaleOp())
+        return ops
 
-            self._draw = _debug_draw.acquire_debug_draw_interface()
-        return self._draw
+    def _build_shapes(self, viz: str, looks: str) -> None:
+        """The gripper arrow (shaft + cone along +Z) and a pool of contact disks (unit cylinders, scaled)."""
+        st = self.stage
+        UsdGeom.Xform.Define(st, viz)
+        arrow = UsdGeom.Xform.Define(st, f"{viz}/arrow")
+        self.arrow_ops = self._xform_ops(arrow)
+        self.arrow_shaft = UsdGeom.Cylinder.Define(st, f"{viz}/arrow/shaft")
+        self.arrow_shaft.CreateAxisAttr("Z")
+        self.arrow_shaft.CreateRadiusAttr(ARROW_SHAFT_R)
+        self.arrow_shaft_ops = UsdGeom.Xformable(self.arrow_shaft).AddTranslateOp()
+        self.arrow_head = UsdGeom.Cone.Define(st, f"{viz}/arrow/head")
+        self.arrow_head.CreateAxisAttr("Z")
+        self.arrow_head.CreateRadiusAttr(ARROW_HEAD_R)
+        self.arrow_head.CreateHeightAttr(ARROW_HEAD_LEN)
+        self.arrow_head_ops = UsdGeom.Xformable(self.arrow_head).AddTranslateOp()
+        mat, self.arrow_shader = self._material(f"{looks}/arrow")
+        UsdShade.MaterialBindingAPI.Apply(arrow.GetPrim()).Bind(mat, UsdShade.Tokens.strongerThanDescendants)
+        self.arrow = arrow
+        arrow.MakeInvisible()
+        self.disks = []
+        for k in range(DISK_POOL):
+            xf = UsdGeom.Xform.Define(st, f"{viz}/disk{k}")
+            ops = self._xform_ops(xf, scale=True)
+            cyl = UsdGeom.Cylinder.Define(st, f"{viz}/disk{k}/shape")
+            cyl.CreateAxisAttr("Z")
+            cyl.CreateRadiusAttr(1.0)
+            cyl.CreateHeightAttr(1.0)
+            mat, shader = self._material(f"{looks}/disk{k}")
+            UsdShade.MaterialBindingAPI.Apply(xf.GetPrim()).Bind(mat, UsdShade.Tokens.strongerThanDescendants)
+            xf.MakeInvisible()
+            self.disks.append({"xf": xf, "ops": ops, "shader": shader, "visible": False, "color": None})
+        self._arrow_visible, self._arrow_color = False, None
 
-    def _clear_draw(self) -> None:
-        if self.drawn["lines"] or self.drawn["points"]:
-            d = self._drawer()
-            d.clear_lines()
-            d.clear_points()
-            self.drawn = {"lines": 0, "points": 0}
+    @staticmethod
+    def _paint(shader, color, glow: float) -> None:
+        shader.GetInput("diffuseColor").Set(Gf.Vec3f(*color))
+        shader.GetInput("emissiveColor").Set(Gf.Vec3f(*color) * glow)
 
-    def _redraw(self, lines: list, points: list) -> None:
-        if not lines and not points:
-            self._clear_draw()
+    def _show_arrow(self, arrow) -> None:
+        if arrow is None:
+            if self._arrow_visible:
+                self.arrow.MakeInvisible()
+                self._arrow_visible = False
+            self.shown["arrow"] = False
             return
-        d = self._drawer()
-        d.clear_lines()
-        d.clear_points()
-        if lines:
-            d.draw_lines([tuple(map(float, l[0])) for l in lines], [tuple(map(float, l[1])) for l in lines],
-                         [l[2] for l in lines], [l[3] for l in lines])
-        if points:
-            d.draw_points([tuple(map(float, p[0])) for p in points], [p[1] for p in points], [p[2] for p in points])
-        self.drawn = {"lines": len(lines), "points": len(points)}
+        start, d, length, color = arrow
+        shaft = max(length - ARROW_HEAD_LEN, 0.01)
+        self.arrow_ops[0].Set(Gf.Vec3d(*map(float, start)))
+        self.arrow_ops[1].Set(_z_to(d))
+        self.arrow_shaft.GetHeightAttr().Set(shaft)
+        self.arrow_shaft_ops.Set(Gf.Vec3d(0.0, 0.0, shaft / 2.0))
+        self.arrow_head_ops.Set(Gf.Vec3d(0.0, 0.0, shaft + ARROW_HEAD_LEN / 2.0))
+        if self._arrow_color is None or max(abs(a - b) for a, b in zip(self._arrow_color, color)) > 0.01:
+            self._paint(self.arrow_shader, color, 0.5)
+            self._arrow_color = color
+        if not self._arrow_visible:
+            self.arrow.MakeVisible()
+            self._arrow_visible = True
+        self.shown["arrow"] = True
+
+    def _show_disks(self, zones: list) -> None:
+        for k, disk in enumerate(self.disks):
+            if k >= len(zones):
+                if disk["visible"]:
+                    disk["xf"].MakeInvisible()
+                    disk["visible"] = False
+                continue
+            centre, normal, force, spread = zones[k]
+            r = float(np.clip(DISK_MIN_R + spread, DISK_MIN_R, DISK_MAX_R))
+            disk["ops"][0].Set(Gf.Vec3d(*map(float, centre)))
+            disk["ops"][1].Set(_z_to(normal))
+            disk["ops"][2].Set(Gf.Vec3f(r, r, DISK_THICK))
+            color = colormap(force / CONTACT_FULL)
+            if disk["color"] is None or max(abs(a - b) for a, b in zip(disk["color"], color)) > 0.01:
+                self._paint(disk["shader"], color, 0.6)
+                disk["color"] = color
+            if not disk["visible"]:
+                disk["xf"].MakeVisible()
+                disk["visible"] = True
+        self.shown["disks"] = min(len(zones), len(self.disks))
