@@ -8,8 +8,12 @@ Two views of the real robot, available in every mode:
   Joint load      each link i is coloured by |measured torque of joint i| / its torque limit.
 Haptic mode adds the simulated contacts: the contact points where the simulated arm touches a scene
 object are grouped by distance (points closer than CLUSTER_RADIUS join one group), and every group is
-shown as a disk lying on the touched surface, sized by the group's spread and coloured by its total
-force. One touch = one disk; two parts of the arm touching = two disks.
+shown as a disk lying on the touched surface. One touch = one disk; two parts of the arm = two disks.
+Size and colour follow the torque the real robot pushes back with (haptic controller status, full =
+PUSH_FULL), not the simulated contact force: the sim arm's stiff drives saturate on the first touch
+(~200 N), so that force only says touching or not. With several disks, each gets its share of the
+push-back by its share of the simulated force. PhysX also reports look-ahead contacts up to a few mm
+before a touch (positive separation, no force); those are dropped.
 
 Real data comes from franka_robot_state_broadcaster (fr3_twin_bringup sets its convenience topics to
 50 Hz). Links are tinted with one material per link bound with strongerThanDescendants on the link
@@ -39,10 +43,12 @@ ARROW_PER_N = 0.01     # m of arrow per N
 ARROW_MIN, ARROW_MAX = 0.10, 0.30  # m
 ARROW_SHAFT_R = 0.010  # m
 ARROW_HEAD_R, ARROW_HEAD_LEN = 0.028, 0.06  # m
-CONTACT_FULL = 200.0   # N: simulated contact force shown fully red (the sim arm's drives push hard)
-DISK_MIN_R, DISK_MAX_R = 0.045, 0.15  # m: disk radius = DISK_MIN_R + the zone's spread, capped
+PUSH_FULL = 20.0       # N*m: robot push-back torque shown fully red / largest disk (= haptic MAX_TORQUE)
+TOUCH_SEPARATION = 0.0003  # m: contact points farther apart than this are PhysX look-ahead, not a touch
+TOUCH_FORCE = 1.0      # N: ... unless they carry force
+DISK_MIN_R, DISK_MAX_R = 0.04, 0.12  # m: disk radius at no push-back / full push-back
 CLUSTER_RADIUS = 2 * DISK_MIN_R  # m: contact points closer than this (their disks would overlap) are one zone
-DISK_THICK = 0.006     # m (centred on the surface, so it shows on both sides)
+DISK_THICK = 0.0015    # m (centred on the surface, so it shows on both sides)
 DISK_POOL = 8          # at most this many disks
 CONTACT_HOLD = 0.15    # s: keep the disks this long after the contact report goes quiet (no flicker)
 KINDS = ("External force", "Joint load")
@@ -63,10 +69,11 @@ def colormap(v: float) -> tuple:
 
 
 def cluster_contacts(contacts: list, radius: float = CLUSTER_RADIUS) -> list:
-    """Group (position, normal, force) contacts: points within `radius` of each other (chained) are one zone.
+    """Group (position, normal, force[, separation]) contacts: points within `radius` of each other (chained)
+    are one zone.
 
-    Returns [(centre, normal, total force, spread)] sorted by force, largest first; centre and normal are
-    force-weighted (normals sign-aligned first: only the surface's axis matters).
+    Returns [(centre, normal, total force, spread, min separation)] sorted by force, largest first; centre
+    and normal are force-weighted (normals sign-aligned first: only the surface's axis matters).
     """
     n = len(contacts)
     parent = list(range(n))
@@ -98,7 +105,8 @@ def cluster_contacts(contacts: list, radius: float = CLUSTER_RADIUS) -> list:
         nn = np.linalg.norm(nsum)
         normal = nsum / nn if nn > 1e-9 else np.array([0.0, 0.0, 1.0])
         spread = float(np.max(np.linalg.norm(pos[idx] - centre, axis=1)))
-        zones.append((centre, normal, float(f.sum()), spread))
+        sep = min((contacts[i][3] if len(contacts[i]) > 3 else 0.0) for i in idx)
+        zones.append((centre, normal, float(f.sum()), spread, float(sep)))
     zones.sort(key=lambda z: -z[2])
     return zones
 
@@ -140,7 +148,9 @@ class ForceOverlay:
         # what the panel shows
         self.peak_text, self.contact_text = "", ""
         self.contacts: list[tuple] = []  # (position, normal, force N) of the last report
-        self.zones: list[tuple] = []     # (centre, normal, force N, spread m) shown as disks
+        self.zones: list[tuple] = []     # (centre, normal, force N, spread m, min separation m) shown as disks
+        self.push = 0.0                  # N*m, the robot's push-back torque (haptic status), set by the caller
+        self.levels: list[float] = []    # 0..1 per shown disk
         self._contact_time = 0.0
 
     # ------------------------------------------------------------------ inputs
@@ -168,6 +178,10 @@ class ForceOverlay:
         return time.monotonic() - t < 0.5
 
     # ------------------------------------------------------------------ per frame
+    def push_level(self) -> float:
+        """0..1: the robot's push-back torque on the colour scale (the panel's contact slider)."""
+        return float(np.clip(self.push / PUSH_FULL, 0.0, 1.0))
+
     def update(self, q_real: np.ndarray | None, haptic: bool) -> None:
         if not self.enabled:
             self._unbind()
@@ -187,7 +201,7 @@ class ForceOverlay:
         if haptic and self.contacts_enabled:
             self._show_disks(self._contact_zones())
         else:
-            self.contacts, self.zones, self.contact_text = [], [], ""
+            self.contacts, self.zones, self.levels, self.contact_text = [], [], [], ""
             self._show_disks([])
 
     def _link_values(self) -> dict:
@@ -246,16 +260,19 @@ class ForceOverlay:
                 imp = np.array([c.impulse[0], c.impulse[1], c.impulse[2]])
                 force = float(np.linalg.norm(imp)) / self.physics_dt
                 contacts.append((np.array([c.position[0], c.position[1], c.position[2]]),
-                                 np.array([c.normal[0], c.normal[1], c.normal[2]]), force))
+                                 np.array([c.normal[0], c.normal[1], c.normal[2]]), force, float(c.separation)))
+        # a zone is a touch only if one of its points touches or carries force (not look-ahead)
+        zones = [z for z in cluster_contacts(contacts) if z[4] <= TOUCH_SEPARATION or z[2] >= TOUCH_FORCE]
         now = time.monotonic()
-        if contacts:
-            self.contacts, self.zones, self._contact_time = contacts, cluster_contacts(contacts), now
+        if zones:
+            self.contacts, self.zones, self._contact_time = contacts, zones, now
         elif now - self._contact_time > CONTACT_HOLD:
             self.contacts, self.zones = [], []
-        if not self.zones:
-            self.contact_text = "Sim contacts: none"
-        else:
-            self.contact_text = f"Sim contacts: {len(self.zones)} zone(s), max {self.zones[0][2]:.0f} N"
+        fmax = max([z[2] for z in self.zones] or [0.0])
+        level = self.push_level()
+        self.levels = [level * (z[2] / fmax if fmax > 1e-6 else 1.0) for z in self.zones]
+        self.contact_text = (f"Sim contacts: {len(self.zones)}  |  push-back {self.push:.1f} N*m" if self.zones
+                             else "Sim contacts: none")
         return self.zones
 
     # ------------------------------------------------------------------ USD / drawing
@@ -328,15 +345,32 @@ class ForceOverlay:
         for k in range(DISK_POOL):
             xf = UsdGeom.Xform.Define(st, f"{viz}/disk{k}")
             ops = self._xform_ops(xf, scale=True)
-            cyl = UsdGeom.Cylinder.Define(st, f"{viz}/disk{k}/shape")
-            cyl.CreateAxisAttr("Z")
-            cyl.CreateRadiusAttr(1.0)
-            cyl.CreateHeightAttr(1.0)
+            self._disk_mesh(f"{viz}/disk{k}/shape")
             mat, shader = self._material(f"{looks}/disk{k}")
             UsdShade.MaterialBindingAPI.Apply(xf.GetPrim()).Bind(mat, UsdShade.Tokens.strongerThanDescendants)
             xf.MakeInvisible()
             self.disks.append({"xf": xf, "ops": ops, "shader": shader, "visible": False, "color": None})
         self._arrow_visible, self._arrow_color = False, None
+
+    def _disk_mesh(self, path: str, sides: int = 64) -> None:
+        """Unit disk (radius 1, height 1, centred, axis Z) as a smooth-edged prism mesh."""
+        a = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False)
+        ring = [(float(np.cos(t)), float(np.sin(t))) for t in a]
+        pts = [Gf.Vec3f(x, y, 0.5) for x, y in ring] + [Gf.Vec3f(x, y, -0.5) for x, y in ring]
+        pts += [Gf.Vec3f(0, 0, 0.5), Gf.Vec3f(0, 0, -0.5)]
+        top, bot = 2 * sides, 2 * sides + 1
+        counts, idx = [], []
+        for i in range(sides):
+            j = (i + 1) % sides
+            counts += [3, 3, 4]
+            idx += [top, i, j, bot, sides + j, sides + i, i, sides + i, sides + j, j]
+        mesh = UsdGeom.Mesh.Define(self.stage, path)
+        mesh.CreatePointsAttr(pts)
+        mesh.CreateFaceVertexCountsAttr(counts)
+        mesh.CreateFaceVertexIndicesAttr(idx)
+        mesh.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+        mesh.CreateDoubleSidedAttr(True)
+        mesh.CreateExtentAttr([Gf.Vec3f(-1, -1, -0.5), Gf.Vec3f(1, 1, 0.5)])
 
     @staticmethod
     def _paint(shader, color, glow: float) -> None:
@@ -372,12 +406,13 @@ class ForceOverlay:
                     disk["xf"].MakeInvisible()
                     disk["visible"] = False
                 continue
-            centre, normal, force, spread = zones[k]
-            r = float(np.clip(DISK_MIN_R + spread, DISK_MIN_R, DISK_MAX_R))
+            centre, normal = zones[k][0], zones[k][1]
+            v = self.levels[k] if k < len(self.levels) else 0.0
+            r = DISK_MIN_R + (DISK_MAX_R - DISK_MIN_R) * v
             disk["ops"][0].Set(Gf.Vec3d(*map(float, centre)))
             disk["ops"][1].Set(_z_to(normal))
             disk["ops"][2].Set(Gf.Vec3f(r, r, DISK_THICK))
-            color = colormap(force / CONTACT_FULL)
+            color = colormap(v)
             if disk["color"] is None or max(abs(a - b) for a, b in zip(disk["color"], color)) > 0.01:
                 self._paint(disk["shader"], color, 0.6)
                 disk["color"] = color

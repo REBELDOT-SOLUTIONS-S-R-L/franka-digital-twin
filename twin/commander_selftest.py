@@ -12,6 +12,8 @@ import os
 import time
 
 import numpy as np
+import omni.kit.app
+import omni.timeline
 import omni.usd
 from pxr import Usd, UsdGeom
 
@@ -186,9 +188,9 @@ class SelfTest:
         target = c.q_target.copy()
         if os.environ.get("TWIN_UI_SCREENSHOT_FOLLOW"):  # whole window while following (UI drawn only with --livestream)
             yield from self._wait(lambda: False, 0.8)
-            import omni.renderer_capture
+            from omni import renderer_capture
 
-            omni.renderer_capture.acquire_renderer_capture_interface().capture_next_frame_swapchain(
+            renderer_capture.acquire_renderer_capture_interface().capture_next_frame_swapchain(
                 os.path.abspath(os.environ["TWIN_UI_SCREENSHOT_FOLLOW"]))
         if self.expect_motion:
             ok = yield from self._wait(lambda: float(np.max(np.abs(link.q_real - target))) < 0.005, 10.0)
@@ -295,19 +297,40 @@ class SelfTest:
                     and c.panel.sec_contacts.visible and c.panel.lbl_contacts.text.startswith("Sim contacts:"),
                     f"Forces in Haptic: {len(c.forces.contacts)} contact points merged into {len(zones)} disk(s) on the box top "
                     f"({c.panel.lbl_contacts.text})")
+        from twin.forces import DISK_MIN_R, DISK_MAX_R, PUSH_FULL, colormap
+
+        def disk_state():
+            r = float(c.forces.disks[0]["ops"][2].Get()[0])
+            return r, c.forces.disks[0]["color"], c.forces.push
+        e_max = float(np.max(np.abs(c.haptic.error)))
+        r1, col1, push1 = disk_state()
+        want = 100.0 * (e_max - 0.01)  # spring torque at 100 %: k 100 N*m/rad past the 0.01 rad deadband
+        v1 = push1 / PUSH_FULL
+        self._check(abs(push1 - want) < 0.5 and abs(r1 - (DISK_MIN_R + (DISK_MAX_R - DISK_MIN_R) * v1)) < 1e-4
+                    and max(abs(a - b) for a, b in zip(col1, colormap(v1))) < 0.02 and c.panel.sec_push.visible
+                    and abs(c.panel.push_bar.width.value - 100.0 * v1) < 0.5 and f"push-back {push1:.1f}" in c.panel.lbl_contacts.text,
+                    f"contact disk and slider follow the robot's push-back: {push1:.1f} N*m -> radius {r1 * 100:.1f} cm, "
+                    f"slider {c.panel.push_bar.width.value:.0f} % ('{c.panel.lbl_contacts.text}')")
         if os.environ.get("TWIN_UI_SCREENSHOT_HAPTIC"):  # whole window in contact (UI drawn only with --livestream)
             yield from self._wait(lambda: False, 0.8)
-            import omni.renderer_capture
+            from omni import renderer_capture
 
-            omni.renderer_capture.acquire_renderer_capture_interface().capture_next_frame_swapchain(
+            renderer_capture.acquire_renderer_capture_interface().capture_next_frame_swapchain(
                 os.path.abspath(os.environ["TWIN_UI_SCREENSHOT_HAPTIC"]))
             for _ in range(5):  # the capture happens on a later frame
                 yield
-        c.panel.forces_model.set_value(False)
         c.panel.stiff_slider.model.set_value(200.0)
         ok = yield from self._wait(lambda: abs((c.haptic.status or {}).get("scale", 0) - 2.0) < 1e-6, 3.0)
         yield
+        yield
         self._check(ok and c.panel.lbl_stiff.text == "200 N*m/rad", f"stiffness slider 200 % reaches the controller: {c.panel.lbl_stiff.text}")
+        r2, col2, push2 = disk_state()
+        self._check(push2 > 1.5 * push1 and r2 > r1 and col2[1] < col1[1] + 0.3,
+                    f"stiffer spring: more push-back ({push2:.1f} N*m), the disk grows ({r2 * 100:.1f} cm) and reddens")
+        c.panel.forces_model.set_value(False)
+        yield
+        yield
+        self._check(not c.panel.sec_push.visible, "Forces off: the push-back slider hides")
         c.panel.stiff_slider.model.set_value(100.0)
         c.objects.delete_all()
         ok = yield from self._wait(lambda: c.haptic.contact() == 0.0, 5.0)
@@ -317,7 +340,6 @@ class SelfTest:
                     f"box removed: the sim arm rejoins the robot ({float(np.max(np.abs(e))):.4f} rad), panel 'Free'")
         # The timeline's Stop destroys the arm's physics handle: the twin must not crash, must say so,
         # and must recover on Play.
-        import omni.timeline
 
         timeline = omni.timeline.get_timeline_interface()
         timeline.stop()
@@ -336,7 +358,6 @@ class SelfTest:
         # save / load of the layout (to a temporary file, not config/objects.yaml).
         import tempfile
 
-        import omni.kit.app
         from pxr import UsdPhysics
 
         from twin.scene_objects import ROOT
@@ -414,9 +435,9 @@ class SelfTest:
                     f"External force: link 4 tinted for 8 N*m on J4, others at 0, gripper arrow shown ({c.panel.lbl_peak.text})")
         if os.environ.get("TWIN_UI_SCREENSHOT_FORCES"):
             yield from self._wait(lambda: False, 0.8)
-            import omni.renderer_capture
+            from omni import renderer_capture
 
-            omni.renderer_capture.acquire_renderer_capture_interface().capture_next_frame_swapchain(
+            renderer_capture.acquire_renderer_capture_interface().capture_next_frame_swapchain(
                 os.path.abspath(os.environ["TWIN_UI_SCREENSHOT_FORCES"]))
             for _ in range(5):
                 yield

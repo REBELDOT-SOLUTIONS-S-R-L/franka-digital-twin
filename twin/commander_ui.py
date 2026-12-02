@@ -571,6 +571,8 @@ class TwinCommander:
             self.q_target, self.ik_error = q, (ep, er)
         self._update_follow()
         self._update_haptic()
+        # what the robot pushes back with (spring only): contact disk size and colour, the panel's slider
+        self.forces.push = self.haptic.spring_torque() if self.ui_mode == "haptic" else 0.0
         self.forces.update(self.link.q_real if time.monotonic() - self.link.q_time < 0.5 else None,
                            self.ui_mode == "haptic")
         plan = self._accepted_plan() if self.ui_mode == "plan" else None
@@ -722,16 +724,12 @@ class TwinCommander:
 
     def _update_path(self, plan) -> None:
         """Green TCP path of the accepted plan: shown only in Plan mode while that plan is valid.
-        The prim is hidden as well as emptied (the renderer can keep drawing an emptied curve)."""
+        Without a plan the prim is only hidden: RTX keeps drawing a curve emptied while visible."""
         key = None if plan is None else plan.header.frame_id
         self._show(self.path.GetPath().pathString, plan is not None)
-        if self._path_key == key:
+        if plan is None or self._path_key == key:
             return
         self._path_key = key
-        if plan is None:
-            self.path.CreatePointsAttr(Vt.Vec3fArray([]))
-            self.path.CreateCurveVertexCountsAttr(Vt.IntArray([]))
-            return
         pts = [self.world_T_base @ self.model.tcp(np.array(p.positions)) for p in plan.points]
         start = self.world_T_base @ self.model.tcp(self.link.q_real) if self.link.q_real is not None else pts[0]
         xyz = [start[:3, 3]] + [t[:3, 3] for t in pts]

@@ -36,8 +36,8 @@ STOP brakes and disarms in every mode; in Freedrive and Haptic it switches to Mo
   - *External force:* per-joint external torque (red = 15 N·m; 5 / 5 / 3 on the wrist), plus an arrow for the
     force on the gripper. Franka measures torque per joint, so this shows which joints feel a push, not where it is.
   - *Joint load:* measured torque / joint limit.
-  - *Sim contacts* (Haptic only): one disk per contact zone (points within 9 cm merge), coloured by the simulated
-    force (red = 200 N).
+  - *Sim contacts* (Haptic only): one disk per contact zone (points within 8 cm merge). Size and colour follow the
+    torque the robot pushes back with (red = 20 N·m), also shown as a slider under the legend.
 - **Messages:** last six, newest first.
 
 ## Haptic

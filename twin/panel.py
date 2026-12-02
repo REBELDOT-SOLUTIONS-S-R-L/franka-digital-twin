@@ -24,7 +24,7 @@ HELP = {
 }
 
 
-from twin.forces import CONTACT_FULL, EXT_FULL, KINDS as FORCE_KINDS, colormap  # noqa: E402
+from twin.forces import EXT_FULL, KINDS as FORCE_KINDS, PUSH_FULL, colormap  # noqa: E402
 
 
 class Panel:
@@ -173,6 +173,17 @@ class Panel:
                                     ui.Rectangle(style={"background_color": 0xFF000000 | int(b * 255) << 16 | int(g * 255) << 8 | int(r * 255)})
                                 self.lbl_legend_hi = ui.Label("", width=70, alignment=ui.Alignment.RIGHT_CENTER,
                                                               style={"color": TEXT_DIM, "font_size": 13})
+                            # Haptic + Sim contacts: the robot's push-back on the same colour scale, under the legend
+                            self.sec_push = ui.HStack(height=12, spacing=0)
+                            with self.sec_push:
+                                ui.Spacer(width=34)
+                                with ui.ZStack():
+                                    ui.Rectangle(style={"background_color": DARK})
+                                    with ui.HStack():
+                                        self.push_bar = ui.Rectangle(width=ui.Percent(0), style={"background_color": 0xFFF06626})
+                                        ui.Spacer()
+                                self.lbl_push_hi = ui.Label(f"{PUSH_FULL:.0f} N*m", width=70, alignment=ui.Alignment.RIGHT_CENTER,
+                                                            style={"color": TEXT_DIM, "font_size": 13})
                             self.lbl_peak = ui.Label("")
                             self.sec_contacts = ui.HStack(height=24, spacing=6)
                             with self.sec_contacts:
@@ -420,4 +431,11 @@ class Panel:
         self.lbl_legend_hi.text = f"{EXT_FULL[0]:.0f} N*m" if f.kind == FORCE_KINDS[0] else "100 %"
         self.lbl_peak.text = f.peak_text if f.enabled else "Off"
         self.sec_contacts.visible = mode == "haptic"
-        self.lbl_contacts.text = (f.contact_text or "Sim contacts") + f"  (red = {CONTACT_FULL:.0f} N)"
+        self.lbl_contacts.text = f.contact_text or "Sim contacts"
+        self.sec_push.visible = mode == "haptic" and f.enabled and f.contacts_enabled
+        if self.sec_push.visible:
+            v = f.push_level()
+            self.push_bar.width = ui.Percent(100.0 * v)
+            r, g, b = colormap(v)
+            self._style(self.push_bar, "push", {"background_color": 0xFF000000 | int(b * 255) << 16 | int(g * 255) << 8 | int(r * 255)})
+
