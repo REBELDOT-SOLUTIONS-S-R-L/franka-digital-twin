@@ -18,6 +18,27 @@ TABS = {"monitor": "Monitor", "plan": "Plan", "follow": "Follow", "freedrive": "
 LEGEND_L, LEGEND_R = 64, 64  # px left / right of the forces combo and legend (they line up)
 
 
+def color_u32(rgb) -> int:
+    r, g, b = rgb
+    return 0xFF000000 | int(b * 255) << 16 | int(g * 255) << 8 | int(r * 255)
+
+
+def scale_bar(left: str, right: str, height: int = 12):
+    """A bar in the forces legend's column: label left of it, label right of it. Returns (bar, left, right)."""
+    small = {"color": TEXT_DIM, "font_size": 13}
+    with ui.HStack(height=height):
+        lo = ui.Label(left, width=LEGEND_L - 6, alignment=ui.Alignment.RIGHT_CENTER, style=small)
+        ui.Spacer(width=6)
+        with ui.ZStack():
+            ui.Rectangle(style={"background_color": DARK})
+            with ui.HStack():
+                bar = ui.Rectangle(width=ui.Percent(0), style={"background_color": DARK})
+                ui.Spacer()
+        ui.Spacer(width=6)
+        hi = ui.Label(right, width=LEGEND_R - 6, style=small)
+    return bar, lo, hi
+
+
 def check(model, text: str = "", width=None):
     """Checkbox + label, vertically centred on each other; returns the label."""
     with ui.HStack(spacing=6, **({"width": width} if width else {})):
@@ -172,21 +193,17 @@ class Panel:
                                 self.lbl_legend_lo = ui.Label("0", width=LEGEND_L - 6, alignment=ui.Alignment.RIGHT_CENTER, style=small)
                                 ui.Spacer(width=6)
                                 for k in range(16):
-                                    r, g, b = colormap(k / 15.0)
-                                    ui.Rectangle(style={"background_color": 0xFF000000 | int(b * 255) << 16 | int(g * 255) << 8 | int(r * 255)})
+                                    ui.Rectangle(style={"background_color": color_u32(colormap(k / 15.0))})
                                 ui.Spacer(width=6)
                                 self.lbl_legend_hi = ui.Label("", width=LEGEND_R - 6, style=small)
                             # Haptic + Sim contacts: the robot's push-back on the same colour scale, under the legend
-                            self.sec_push = ui.HStack(height=12)
+                            self.sec_push = ui.VStack(height=0)
                             with self.sec_push:
-                                ui.Spacer(width=LEGEND_L)
-                                with ui.ZStack():
-                                    ui.Rectangle(style={"background_color": DARK})
-                                    with ui.HStack():
-                                        self.push_bar = ui.Rectangle(width=ui.Percent(0), style={"background_color": 0xFFF06626})
-                                        ui.Spacer()
-                                ui.Spacer(width=6)
-                                self.lbl_push_hi = ui.Label(f"{PUSH_FULL:.0f} N*m", width=LEGEND_R - 6, style=small)
+                                self.push_bar, _, self.lbl_push_hi = scale_bar("", f"{PUSH_FULL:.0f} N*m")
+                            # Joint load: one bar per joint, % of its torque limit
+                            self.sec_load = ui.VStack(height=0, spacing=3)
+                            with self.sec_load:
+                                self.load_bars = [scale_bar(f"J{i + 1}", "") for i in range(7)]
                             self.lbl_peak = ui.Label("")
                             self.sec_contacts = ui.HStack(height=24)
                             with self.sec_contacts:
@@ -431,7 +448,15 @@ class Panel:
     def _refresh_forces(self, mode: str) -> None:
         f = self.c.forces
         self.lbl_legend_hi.text = f"{EXT_FULL[0]:.0f} N*m" if f.kind == FORCE_KINDS[0] else "100 %"
-        self.lbl_peak.text = f.peak_text if f.enabled else ""
+        load = f.load_fraction() if f.enabled and f.kind == FORCE_KINDS[1] else None
+        self.sec_load.visible = load is not None
+        if load is not None:
+            for (bar, _, hi), v in zip(self.load_bars, load):
+                bar.width = ui.Percent(100.0 * min(1.0, v))
+                self._style(bar, f"load-{id(bar)}", {"background_color": color_u32(colormap(v))})
+                hi.text = f"{v * 100:.0f} %"
+        # the peak line: external force and gripper; for joint load the bars say it (only a no-data note)
+        self.lbl_peak.text = f.peak_text if f.enabled and load is None else ""
         self.lbl_peak.visible = bool(self.lbl_peak.text)
         self.sec_contacts.visible = mode == "haptic"
         self.lbl_contacts.text = f.contact_text or "Sim contacts"
@@ -439,6 +464,5 @@ class Panel:
         if self.sec_push.visible:
             v = f.push_level()
             self.push_bar.width = ui.Percent(100.0 * v)
-            r, g, b = colormap(v)
-            self._style(self.push_bar, "push", {"background_color": 0xFF000000 | int(b * 255) << 16 | int(g * 255) << 8 | int(r * 255)})
+            self._style(self.push_bar, "push", {"background_color": color_u32(colormap(v))})
 

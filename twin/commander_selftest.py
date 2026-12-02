@@ -407,7 +407,7 @@ class SelfTest:
         from pxr import UsdShade
         from sensor_msgs.msg import JointState
 
-        from twin.forces import KINDS, colormap
+        from twin.forces import EXT_FULL, KINDS, colormap
 
         node = link.node
         pub_ext = node.create_publisher(JointState, "/mock_fr3/external_joint_torques", 1)
@@ -434,7 +434,7 @@ class SelfTest:
                 break
         yield from self._wait(lambda: c.forces.shown["arrow"], 2.0)
         arrow_vis = UsdGeom.Imageable(c.stage.GetPrimAtPath("/World/forces_viz/arrow")).ComputeVisibility() == UsdGeom.Tokens.inherited
-        expected = colormap((8.0 - 0.5) / (15.0 - 0.5))
+        expected = colormap((8.0 - 0.5) / (EXT_FULL[3] - 0.5))
         col4, col1 = c.forces.colors.get("fr3_link4"), c.forces.colors.get("fr3_link1")
         self._check(c.forces.kind == KINDS[0] and "J4 8.0" in c.forces.peak_text and bound("fr3_link4") == ["/World/Looks/forces/fr3_link4"]
                     and col4 is not None and max(abs(a - b) for a, b in zip(col4, expected)) < 0.02 and col1 == colormap(0.0)
@@ -455,9 +455,19 @@ class SelfTest:
             if "J2 34 %" in c.forces.peak_text:
                 break
         yield
+        bars = [(b.width.value, hi.text) for b, _, hi in c.panel.load_bars]
+        want = [0.0, 34.5, 0.0, 23.0, 0.0, 8.3, 0.0]  # 30 / 87, 20 / 87, 1 / 12
         self._check(c.forces.kind == KINDS[1] and "J2 34 %" in c.forces.peak_text and not c.forces.shown["arrow"]
-                    and c.panel.lbl_legend_hi.text == "100 %",
-                    f"Joint load: peak joint and percentage, no arrow ({c.panel.lbl_peak.text})")
+                    and c.panel.lbl_legend_hi.text == "100 %" and c.panel.sec_load.visible and not c.panel.lbl_peak.visible
+                    and all(abs(w - x) < 0.5 for (w, _), x in zip(bars, want)),
+                    f"Joint load: one bar per joint ({', '.join(f'J{i + 1} {t}' for i, (_, t) in enumerate(bars))}), no arrow")
+        if os.environ.get("TWIN_UI_SCREENSHOT_LOAD"):
+            from omni import renderer_capture
+
+            renderer_capture.acquire_renderer_capture_interface().capture_next_frame_swapchain(
+                os.path.abspath(os.environ["TWIN_UI_SCREENSHOT_LOAD"]))
+            for _ in range(5):
+                yield
         c.panel.forces_model.set_value(False)
         yield
         yield

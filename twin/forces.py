@@ -35,7 +35,7 @@ from fr3_twin_commander.kinematics import ARM_JOINTS
 
 BROADCASTER = "/franka_robot_state_broadcaster"
 JOINT_LIMIT = np.array([87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0])  # N*m, FR3 torque limits
-EXT_FULL = np.array([15.0, 15.0, 15.0, 15.0, 5.0, 5.0, 3.0])        # N*m external torque shown fully red
+EXT_FULL = np.array([20.0, 20.0, 20.0, 20.0, 8.0, 8.0, 5.0])        # N*m external torque shown fully red (= haptic max torque)
 EXT_NOISE = 0.5        # N*m: smaller external torques are shown as none (estimate noise)
 FORCE_FULL = 30.0      # N: gripper external force shown fully red; also the arrow scale reference
 FORCE_MIN = 2.0        # N: no gripper arrow below this
@@ -178,6 +178,12 @@ class ForceOverlay:
         return time.monotonic() - t < 0.5
 
     # ------------------------------------------------------------------ per frame
+    def load_fraction(self) -> np.ndarray | None:
+        """|measured torque| / limit per joint (0..1+), or None without fresh data."""
+        if self.load is None or not self._fresh(self.load_time):
+            return None
+        return np.abs(self.load) / JOINT_LIMIT
+
     def push_level(self) -> float:
         """0..1: the robot's push-back torque on the colour scale (the panel's contact slider)."""
         return float(np.clip(self.push / PUSH_FULL, 0.0, 1.0))

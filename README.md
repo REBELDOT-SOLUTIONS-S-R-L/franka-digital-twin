@@ -33,9 +33,9 @@ STOP brakes and disarms in every mode; in Freedrive and Haptic it switches to Mo
 - **Scene objects:** add box / cylinder / sphere with colliders, fixed or movable (0.2 kg); *Save layout* writes
   `config/objects.yaml`.
 - **Forces:** heatmap on the mirrored arm, blue → yellow → red:
-  - *External force:* per-joint external torque (red = 15 N·m; 5 / 5 / 3 on the wrist), plus an arrow for the
+  - *External force:* per-joint external torque (red = 20 N·m; 8 / 8 / 5 on the wrist, the haptic torque limits), plus an arrow for the
     force on the gripper. Franka measures torque per joint, so this shows which joints feel a push, not where it is.
-  - *Joint load:* measured torque / joint limit.
+  - *Joint load:* measured torque / joint limit, also as one bar per joint.
   - *Sim contacts* (Haptic only): one disk per contact zone (points within 8 cm merge). Size and colour follow the
     torque the robot pushes back with (red = 20 N·m), also shown as a slider under the legend.
 - **Messages:** last six, newest first.
