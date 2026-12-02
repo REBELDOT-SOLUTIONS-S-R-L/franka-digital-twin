@@ -31,7 +31,7 @@ Robot modes (~/mode/<name>, Trigger): which arm controller the controller manage
   twin       fr3_arm_controller: the only mode in which this node can arm, plan-execute or follow
              (~/mode/follow is an alias, the mode's earlier name)
   freedrive  gravity_compensation_example_controller: zero torque, the arm is moved by hand
-In a hand mode (hand_modes: freedrive) Stop also switches to idle, so the arm holds still.
+In a hand mode (hand_modes: freedrive, haptic) Stop also switches to idle, so the arm holds still.
 A switch disarms first (braking a live follow). Except into idle, it is refused while the robot
 moves faster than mode_still_velocity, so a controller never takes over a moving arm. The mode
 is read back from the controller manager, so a switch made elsewhere shows up too. Mode
@@ -113,7 +113,7 @@ class Commander(Node):
         self.mode_controllers = dict(zip(modes, controllers))   # "" = no arm controller
         # the mode that runs controller_name, the only one in which this node moves the robot
         self.twin_mode = next((m for m, c in self.mode_controllers.items() if c == self.controller_name), None)
-        self.hand_modes = list(p("hand_modes", ["freedrive"]).value)
+        self.hand_modes = list(p("hand_modes", ["freedrive", "haptic"]).value)
         self.mode_aliases = {"follow": self.twin_mode} if self.twin_mode and "follow" not in self.mode_controllers else {}
         self.mode_still_velocity = p("mode_still_velocity", 0.05).value
         self.mode_switch_timeout = p("mode_switch_timeout", 3.0).value

@@ -44,6 +44,7 @@ time, and that choice is the **mode**:
 | `idle` | none: libfranka control stops and the robot holds its position | nobody |
 | `twin` | `fr3_arm_controller` (joint trajectory, effort interface, PD 600/30) | the twin, through `fr3_twin_commander` (the panel's Plan and Follow tabs) |
 | `freedrive` | `gravity_compensation_example_controller` (zero torque on top of the robot's gravity compensation) | your hand |
+| `haptic` | `fr3_haptic_controller` (freedrive + a spring toward the twin's arm where a scene object blocks it) | your hand; the twin's objects push back |
 
 All of them write the effort interface, so a switch is one atomic `switch_controllers` call. The
 driver keeps running and FCI stays connected.
@@ -57,7 +58,7 @@ The commander does the switching (`/twin_commander/mode/<name>`, `std_srvs/Trigg
 - Mode switches work in a dry run too. They decide who may move the arm, but don't send motions.
 
 In the twin, the panel's tabs pick the mode: Monitor = idle, Plan and Follow = twin, Freedrive = freedrive.
-In freedrive, STOP also switches to idle (the arm holds still). `follow` is still accepted as the old name of `twin`.
+Haptic tab = haptic. In freedrive and haptic, STOP also switches to idle (the arm holds still). `follow` is still accepted as the old name of `twin`.
 
 ## What the launch starts
 

@@ -152,6 +152,15 @@ for prim in Usd.PrimRange(stage.GetPrimAtPath(robot_path)):
     if r["disable_gravity"] and prim.HasAPI(UsdPhysics.RigidBodyAPI):
         PhysxSchema.PhysxRigidBodyAPI.Apply(prim).CreateDisableGravityAttr().Set(True)
 
+# The arm collides with scene objects (haptic mode), not with the table: the real table already
+# stops the real arm, and a sim contact there would only make the mirror diverge.
+table_parts = [p.GetPath() for p in Usd.PrimRange(stage.GetPrimAtPath("/World/table")) if p.HasAPI(UsdPhysics.CollisionAPI)]
+for prim in Usd.PrimRange(stage.GetPrimAtPath(robot_path)):
+    if prim.HasAPI(UsdPhysics.RigidBodyAPI):
+        rel = UsdPhysics.FilteredPairsAPI.Apply(prim).CreateFilteredPairsRel()
+        for part in table_parts:
+            rel.AddTarget(part)
+
 # OmniGraph nodes need the prim carrying ArticulationRootAPI (the URDF importer puts
 # it on the fixed root joint, /World/fr3/root_joint), not the robot's top Xform.
 art_root = next(
@@ -267,6 +276,11 @@ for i, name in enumerate(names):
 robot.set_joint_positions(q0)
 robot.set_joint_velocities(np.zeros(len(names)))
 robot.apply_action(ArticulationAction(joint_positions=q0))
+if commander is not None:
+    arm_index = [names.index(f"fr3_joint{i}") for i in range(1, 8)]
+    commander.sim_joints = lambda: robot.get_joint_positions()[arm_index]  # the simulated (mirrored) arm
+    # ...and where its drives are told to go: the real arm, as the mirror last received it
+    commander.sim_targets = lambda: robot.get_applied_action().joint_positions[arm_index]
 
 from isaacsim.core.utils.viewports import set_camera_view  # noqa: E402
 

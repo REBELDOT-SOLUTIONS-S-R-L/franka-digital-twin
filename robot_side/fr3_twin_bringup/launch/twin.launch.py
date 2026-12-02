@@ -1,6 +1,6 @@
 """Robot-side stack for the Isaac Sim digital twin: one launch, one FCI connection.
 
-  ros2 launch fr3_twin_bringup twin.launch.py [mode:=idle|twin|freedrive] [dry_run:=true|false]
+  ros2 launch fr3_twin_bringup twin.launch.py [mode:=idle|twin|freedrive|haptic] [dry_run:=true|false]
       [robot_ip:=<fci-ip>] [use_fake_hardware:=false] [foxglove:=false] [cameras:=false]
 
 Starts franka_ros2's driver (ros2_control_node + FrankaHardwareInterface), the gripper,
@@ -29,6 +29,7 @@ MODES = {
     "idle": None,
     "twin": "fr3_arm_controller",
     "freedrive": "gravity_compensation_example_controller",
+    "haptic": "fr3_haptic_controller",
 }
 
 

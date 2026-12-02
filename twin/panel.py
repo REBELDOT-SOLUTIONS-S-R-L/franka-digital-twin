@@ -21,6 +21,8 @@ HELP = {
     "follow": "Start following, then drag the orange gripper: the robot follows it. The orange arm only "
               "appears while the robot lags behind, and turns red when a target is refused.",
     "freedrive": "Move the arm by hand; the twin mirrors it. STOP makes the arm hold still (Monitor).",
+    "haptic": "Move the arm by hand. Where a scene object blocks the simulated arm, the robot pushes back. "
+              "Add fixed objects below (Scene objects). STOP makes the arm hold still (Monitor).",
 }
 
 
@@ -60,8 +62,6 @@ class Panel:
                         self.tabs = {}
                         for mode, label in TABS.items():
                             b = ui.Button(label, clicked_fn=lambda m=mode: c.select_mode(m))
-                            if mode == "haptic":
-                                b.enabled, b.tooltip = False, "Haptic mode: not built yet"
                             self.tabs[mode] = b
                     self.lbl_help = ui.Label("", word_wrap=True)
                     with ui.ZStack(height=20):  # activity bar: progress, or a sweeping block as spinner
@@ -119,7 +119,19 @@ class Panel:
                                                        clicked_fn=lambda: c.start_following(c.link.state() != "following"))
                         self.lbl_follow = ui.Label("", word_wrap=True)
 
-                    # gripper (Monitor, Freedrive)
+                    # Haptic
+                    self.sec_haptic = ui.VStack(spacing=6, height=0)
+                    with self.sec_haptic:
+                        with ui.HStack(height=24):
+                            ui.Label("Stiffness", width=70)
+                            self.stiff_slider = ui.FloatSlider(min=0.0, max=400.0, format="%.0f %%")
+                            self.stiff_slider.model.set_value(100.0)
+                            self.stiff_slider.model.add_value_changed_fn(lambda m: c.set_stiffness(m.as_float / 100.0))
+                        self.lbl_stiff = ui.Label("", style={"color": TEXT_DIM})
+                        self.lbl_contact = ui.Label("", word_wrap=True)
+                        self.lbl_spring = ui.Label("", word_wrap=True, style={"color": TEXT_DIM})
+
+                    # gripper (Monitor, Freedrive, Haptic)
                     self.sec_gripper = ui.HStack(height=30, spacing=6)
                     with self.sec_gripper:
                         ui.Label("Gripper", width=60)
@@ -217,9 +229,6 @@ class Panel:
         # tabs: the selected mode in blue, lighter while the robot is still switching to it
         actual = c.status_ui_mode()
         for m, b in self.tabs.items():
-            if m == "haptic":
-                self._style(b, "tab-haptic", {"Button.Label": {"color": TEXT_DIM}})
-                continue
             color = (BLUE if actual in (None, mode) else BLUE_DIM) if m == mode else GREY
             self._style(b, f"tab-{m}", {"Button": {"background_color": color}})
             b.enabled = connected
@@ -229,7 +238,8 @@ class Panel:
         self.sec_target.visible = self.sec_joints.visible = mode in ("plan", "follow")
         self.sec_plan.visible = mode == "plan"
         self.sec_follow.visible = mode == "follow"
-        self.sec_gripper.visible = mode in ("monitor", "freedrive")
+        self.sec_haptic.visible = mode == "haptic"
+        self.sec_gripper.visible = mode in ("monitor", "freedrive", "haptic")
 
         # sliders follow the target (IK / sync) without feeding back
         self._suppress = True
@@ -247,6 +257,8 @@ class Panel:
             self._refresh_plan(plan, st, state, now)
         elif mode == "follow":
             self._refresh_follow(st, state)
+        elif mode == "haptic":
+            self._refresh_haptic()
         else:
             self._bar(0.0)
             self.lbl_activity.text = ""
@@ -333,3 +345,35 @@ class Panel:
             self.lbl_follow.text = ("Simulation only: motions are computed, not sent." if st.get("dry_run") and following
                                     else "" if following else "Start following puts the target on the robot first.")
             self._style(self.lbl_follow, "lbl-follow", {"color": TEXT_DIM})
+
+    def _refresh_haptic(self) -> None:
+        from twin.haptic import K_BASE, MAX_ERROR
+
+        c, h = self.c, self.c.haptic
+        self.lbl_stiff.text = f"{K_BASE * h.scale:.0f} N*m/rad on joints 1-4 (100 % = soft, the default)"
+        depth = h.contact()
+        if h.error is None:
+            self._bar(0.0)
+            self.lbl_activity.text = "No joint states from the robot"
+            self.lbl_contact.text = ""
+        elif depth > 0.0:
+            self._bar(min(1.0, depth / 0.1), color=0xFF3030C0)
+            self.lbl_activity.text = f"Contact: {c.contact_mm:.0f} mm / {math.degrees(depth):.1f} deg into an object"
+            self.lbl_contact.text = "The simulated arm is blocked: the robot pushes back toward it."
+        else:
+            self._bar(0.0)
+            self.lbl_activity.text = "Free"
+            self.lbl_contact.text = "No contact: the arm moves freely."
+        if c.status_ui_mode() != "haptic":
+            self.lbl_spring.text = "Robot is switching to haptic mode..."
+        elif not h.controller_alive():
+            self.lbl_spring.text = "No status from fr3_haptic_controller on the robot."
+        else:
+            st = h.status
+            if st["guard"]:
+                why = f"spring OFF: the sim and the robot differ by {st['max_error']:.2f} rad (> {MAX_ERROR}). Move the arm out of the object or remove it."
+            elif not st["fresh"]:
+                why = "spring OFF: the robot gets no data from the twin."
+            else:
+                why = f"spring {st['gain'] * 100:.0f} %"
+            self.lbl_spring.text = f"Robot: {why}  |  torque {st['max_tau']:.1f} N*m"

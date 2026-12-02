@@ -4,6 +4,7 @@
 #   idle       none active: libfranka control is stopped and the robot holds its position
 #   twin       fr3_arm_controller (the twin moves the robot through fr3_twin_commander)
 #   freedrive  gravity_compensation_example_controller (zero torque: move the arm by hand)
+#   haptic     fr3_haptic_controller (freedrive + a spring toward the twin's arm where a sim object blocks it)
 # fr3_arm_controller and its gains are the same as franka_fr3_moveit_config's.
 /**:
   controller_manager:
@@ -19,6 +20,9 @@
 
       gravity_compensation_example_controller:
         type: franka_example_controllers/GravityCompensationExampleController
+
+      fr3_haptic_controller:
+        type: fr3_haptic_controller/HapticController
 
       joint_state_broadcaster:
         type: joint_state_broadcaster/JointStateBroadcaster
@@ -56,3 +60,19 @@
     ros__parameters:
       robot_type: fr3
       arm_prefix: ""
+
+/**:
+  fr3_haptic_controller:
+    ros__parameters:
+      robot_type: fr3
+      arm_prefix: ""
+      # Low to start; the twin's stiffness slider scales k_gains by 0..max_scale.
+      k_gains: [100.0, 100.0, 100.0, 100.0, 40.0, 25.0, 10.0]     # N*m/rad
+      d_gains: [3.0, 3.0, 3.0, 3.0, 1.0, 1.0, 0.5]                # N*m*s/rad, always on
+      max_torque: [20.0, 20.0, 20.0, 20.0, 8.0, 8.0, 5.0]         # N*m
+      deadband: 0.01          # rad
+      max_torque_rate: 300.0  # N*m/s
+      max_error: 0.35         # rad: larger sim-robot difference -> no spring
+      stale_timeout: 0.25     # s without the twin's error -> no spring (Wi-Fi hiccups are ~0.1 s)
+      ramp_time: 0.5          # s for the spring to come in
+      max_scale: 4.0

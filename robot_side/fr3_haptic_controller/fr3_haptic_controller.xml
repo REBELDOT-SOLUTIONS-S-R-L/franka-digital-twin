@@ -1,0 +1,9 @@
+<library path="fr3_haptic_controller">
+  <class name="fr3_haptic_controller/HapticController" type="fr3_haptic_controller::HapticController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>
+      Freedrive (zero torque on top of the robot's gravity compensation) plus a spring toward the
+      Isaac Sim twin's arm where that arm is blocked by a sim object.
+    </description>
+  </class>
+</library>

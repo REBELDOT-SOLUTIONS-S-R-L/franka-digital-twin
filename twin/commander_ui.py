@@ -7,7 +7,8 @@ on the robot laptop), which targets are shown, and which controls are offered:
   Plan       twin moves it after you confirm (mode twin)    target       plan, preview, Execute (click twice)
   Follow     twin moves it continuously (mode twin)         gripper      Start following / Pause
   Freedrive  you move it by hand (mode freedrive)           no target    gripper open / close
-  Haptic     (not built yet)
+  Haptic     you move it by hand; scene objects push back   no target    stiffness, contact, gripper
+             (mode haptic; twin.haptic sends sim arm - real arm to fr3_haptic_controller)
 
 The panel follows the commander: a mode changed elsewhere (fr3twin mode) or refused shows up here.
 Whether the commander may move the robot at all (live or simulation only) is decided on the robot
@@ -57,6 +58,7 @@ UI_MODES = {
     "plan": ("twin", False),
     "follow": ("twin", True),
     "freedrive": ("freedrive", False),
+    "haptic": ("haptic", False),
 }
 SHOW_GRIPPER = ("plan", "follow")       # modes with a target to drag
 
@@ -217,7 +219,7 @@ class CommanderLink:
         self.stop_cli = self.node.create_client(Trigger, f"{ns}/stop")
         self.follow_cli = self.node.create_client(SetBool, f"{ns}/follow")
         self.follow_pub = self.node.create_publisher(JointState, f"{ns}/follow_goal", 1)
-        self.mode_cli = {m: self.node.create_client(Trigger, f"{ns}/mode/{m}") for m in ("idle", "twin", "freedrive")}
+        self.mode_cli = {m: self.node.create_client(Trigger, f"{ns}/mode/{m}") for m in ("idle", "twin", "freedrive", "haptic")}
         self.gripper_cli = {w: self.node.create_client(Trigger, f"{ns}/gripper/{w}") for w in ("open", "close")}
         self.last_reply, self.reply_time = "", 0.0
         self.log: deque = deque(maxlen=6)   # (clock time, text, warn), newest last
@@ -309,6 +311,7 @@ class TwinCommander:
     LAG_SHOW = (0.03, 0.01)     # rad / m: in Follow the target arm shows once the robot lags this much
 
     def __init__(self, stage, cfg: dict, usd_path: str, world_T_base: np.ndarray, urdf_path: str, q_init: np.ndarray):
+        from twin.haptic import HapticLink
         from twin.panel import Panel
         from twin.scene_objects import SceneObjects
 
@@ -334,6 +337,10 @@ class TwinCommander:
         self.path.CreateTypeAttr(UsdGeom.Tokens.linear)
         self.path.CreateWidthsAttr(Vt.FloatArray([0.006]))
         self.link = CommanderLink(c["namespace"], c["state_topics"])
+        self.haptic = HapticLink(self.link.node)
+        self.sim_joints = None           # set by twin_sim: () -> simulated arm joints (7)
+        self.sim_targets = None          # set by twin_sim: () -> their drive targets (the mirrored real arm)
+        self.contact_mm = 0.0            # TCP distance between the sim arm and the real arm
         self.goal_id, self.goal_count, self.planned_finger = "", 0, None
         self.planning_since = None
         self.preview_start = None
@@ -560,6 +567,7 @@ class TwinCommander:
             q, ep, er = self.model.ik(self.base_T_world @ g @ FLIP, self.q_target, margin=0.02)
             self.q_target, self.ik_error = q, (ep, er)
         self._update_follow()
+        self._update_haptic()
         plan = self._accepted_plan() if self.ui_mode == "plan" else None
         if self.planning_since is not None:
             last = (self.link.status or {}).get("last_plan") or {}
@@ -597,6 +605,33 @@ class TwinCommander:
                 self.link.call(self.link.arm_cli, SetBool.Request(data=True), "start following")
         self._set_tint((0.9, 0.1, 0.1) if self.blocked() else self.color)
 
+    def haptic_error(self) -> np.ndarray | None:
+        """Simulated arm - real arm (rad): ~0 while free, the depth into an object while blocked.
+
+        The real arm is the drive target the mirror set from the robot's joint states, so the
+        network lag and the frame timing cancel; only the drives' small tracking error remains."""
+        if self.sim_joints is None or self.link.q_real is None or time.monotonic() - self.link.q_time > 0.5:
+            return None
+        target = None
+        if self.sim_targets is not None:
+            target = self.sim_targets()
+        if target is None or not np.all(np.isfinite(target)):
+            target = self.link.q_real
+        return np.asarray(self.sim_joints(), float) - np.asarray(target, float)
+
+    def _update_haptic(self) -> None:
+        if self.ui_mode != "haptic":
+            return
+        e = self.haptic_error()
+        if e is None:
+            return
+        self.haptic.send(e)
+        q_sim = np.asarray(self.sim_joints(), float)
+        self.contact_mm = 1000.0 * float(np.linalg.norm(self.model.tcp(q_sim)[:3, 3] - self.model.tcp(q_sim - e)[:3, 3]))
+
+    def set_stiffness(self, scale: float) -> None:
+        self.haptic.set_scale(scale)
+
     def _update_visibility(self) -> None:
         """Which targets make sense in this mode (see the module docstring)."""
         handle = self.ui_mode in SHOW_GRIPPER
@@ -604,8 +639,14 @@ class TwinCommander:
         if self.ui_mode == "follow":
             lag = self.lag()
             arm = bool(self.blocked()) or (lag is not None and (lag[0] > self.LAG_SHOW[0] or lag[1] > self.LAG_SHOW[1]))
-        if handle and not self._visible.get(self._target_paths[1], True):
+        was = self._visible.get(self._target_paths[1])
+        if handle and was is False:
             self.sync_to_robot()  # the target comes back on the arm, wherever it was moved meanwhile
+        if handle != was and was is not None:
+            # a hidden but selected gripper target would still show its move gizmo
+            sel = omni.usd.get_context().get_selection()
+            paths = [p for p in sel.get_selected_prim_paths() if p != self._target_paths[1]]
+            sel.set_selected_prim_paths(paths + [self._target_paths[1]] if handle else paths, True)
         self._show(self._target_paths[1], handle)
         self._show(self._target_paths[0], arm)
 

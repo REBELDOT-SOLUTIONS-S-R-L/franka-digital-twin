@@ -53,7 +53,7 @@ controller manager:
 - freedrive: `gravity_compensation_example_controller`.
 
 The commander disarms first. Except into idle, it refuses while the arm moves faster than
-`mode_still_velocity`. Arming, Execute and live follow need the twin mode. In a hand mode (`hand_modes`: freedrive) `~/stop` also
+`mode_still_velocity`. Arming, Execute and live follow need the twin mode. In a hand mode (`hand_modes`: freedrive, haptic) `~/stop` also
 switches to idle, so the arm holds still. `~/gripper/open` and `~/gripper/close` move the gripper in any
 mode, unless a plan runs or live follow drives it. `~/status` carries `mode`, `modes`, `twin_mode`,
 `hand_modes` and `mode_switching`. `twinctl mode <name>` / `twinctl status` call these from a shell.

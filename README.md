@@ -74,7 +74,7 @@ broadcasters and `fr3_twin_commander` from one launch (`robot_side/fr3_twin_brin
 fr3twin start                     # mode idle, commander in DRY RUN; Ctrl+C stops everything
 fr3twin start --mode freedrive    # move the arm by hand; the twin mirrors it
 fr3twin start --live --bg         # commander can move the robot; background, survives logout
-fr3twin mode idle|twin|freedrive
+fr3twin mode idle|twin|freedrive|haptic
 fr3twin status | logs | stop
 ```
 Before starting, it checks that the robot answers and that nothing on the PC holds FCI (Telekinesis job,
@@ -85,6 +85,7 @@ The **robot mode** is which arm controller runs:
 - **idle:** none; the robot holds its position.
 - **twin:** `fr3_arm_controller`; the twin moves the robot (Plan and Follow below). `follow` is accepted as its earlier name.
 - **freedrive:** gravity compensation; you move the arm by hand.
+- **haptic:** `fr3_haptic_controller`; you move the arm by hand, and scene objects in the twin push back (see below).
 
 Switching never restarts the driver. The commander disarms first and refuses to switch, except to idle, while the arm moves.
 Details are in `robot_side/fr3_twin_bringup/README.md`.
@@ -111,12 +112,12 @@ The *FR3 Twin* panel is docked right of the viewport. Its parts, top to bottom:
 | **Plan** | twin | the twin, after you confirm | orange target arm + gripper | Target, Joints, Plan, Preview, Execute |
 | **Follow** | twin | the twin, continuously | orange gripper; the target arm only while the robot lags or the target is refused (red) | Target, Joints, Start following / Pause |
 | **Freedrive** | freedrive | your hand | the mirror only | gripper Open / Close |
-| **Haptic** | (not built yet) | | | |
+| **Haptic** | haptic | your hand; scene objects push back | the mirror only | stiffness slider, contact, gripper Open / Close |
 
 - **Mode changes from elsewhere show up.** The tabs show the commander's mode, so a change made with `fr3twin mode`,
   or by STOP, appears in the panel. A refused switch (for example, the arm is moving) falls back after a few seconds,
   and the reason is in the log.
-- **STOP** brakes and disarms in every mode. In Freedrive it also switches to Monitor, so the arm holds still.
+- **STOP** brakes and disarms in every mode. In Freedrive and Haptic it also switches to Monitor, so the arm holds still.
 - **Scene objects** (every mode):
   - *+ Box*, *+ Cylinder* and *+ Sphere* put an object with a collider on the table in front of the robot, already selected.
     Move it with W, rotate with E, scale with R.
@@ -128,6 +129,33 @@ The *FR3 Twin* panel is docked right of the viewport. Its parts, top to bottom:
     Objects made this way are not saved by *Save layout*.
   - The commander's own checks (Plan, Follow) still only know the table, not these objects.
 - **Message log:** the last six messages, newest first, with refusals highlighted.
+
+## Haptic mode: feel the twin's objects
+
+![haptic](logs/haptic_panel.png)
+
+1. Add **fixed** objects (*Scene objects*, *+ Box* ...), and place them where the arm can reach them, not inside it.
+2. Choose the **Haptic** tab. On the robot, `fr3_haptic_controller` takes over: it is freedrive, plus a spring.
+3. Move the arm by hand. The simulated arm mirrors it. Where a fixed object blocks the simulated arm, the real arm
+   is pushed back toward it, so you feel the object. Movable objects get pushed away instead.
+4. **Stiffness** scales the spring from 0 to 400 %. 100 % (the default) is 100 N·m/rad on joints 1–4, a soft wall
+   you can push through. The bar and *Contact* show how far into an object you are; the robot's line shows its
+   spring level and torque.
+
+How it works:
+- Each frame the twin sends **sim arm − real arm** to `/fr3_haptic_controller/error`. The "real arm" here is the
+  target the mirror gave the simulated arm, so Wi-Fi lag cancels. This error is about 0 while the arm moves freely,
+  and equals how far you are into an object while it is blocked.
+- At 1 kHz the controller applies `stiffness × (error beyond a 0.01 rad deadband) − light damping`, capped at
+  20 N·m (joints 1–4) and 8 / 8 / 5 N·m, and changing by at most 300 N·m/s.
+- The spring fades out, leaving plain freedrive, when:
+  - the twin's data is older than 0.25 s;
+  - the sim and the robot differ by more than 0.35 rad;
+  - you leave the tab.
+  It ramps in over 0.5 s, so it never kicks.
+- The simulated arm no longer collides with the sim table, only with scene objects: the real table already stops the
+  real arm. An object placed *into* the arm makes physics push the simulated arm out, and the robot follows that push.
+- Details: `robot_side/fr3_haptic_controller/README.md`.
 
 ## Moving the real robot: move, then confirm
 
@@ -319,6 +347,18 @@ Simulation choices (in `config/twin.yaml`):
     - STOP in freedrive switches to idle;
     - a second `start` is refused;
     - `fr3twin stop` shuts the stack down.
+  - Haptic, against `mock_robot`:
+    - a fixed box blocks the simulated arm 11 mm above the box while the "real" arm goes 40 mm in;
+    - in free motion, sim − real stays at 0.007 rad, inside the 0.01 rad deadband (the mock reports no velocities,
+      which makes the sim drives lag more than with the real robot);
+    - the controller stand-in receives the error, and the stiffness slider reaches it;
+    - removing the box rejoins the arms;
+    - STOP goes to Monitor.
+  - `fr3_haptic_controller` on rebelfranka, with ros2_control mock hardware:
+    - it builds against `franka_ros2_ws` and activates as robot mode `haptic`;
+    - a 0.05 rad error gives 4 N·m at 100 % and 8 N·m at 200 %;
+    - the spring ramps in, fades to 0 when the error stops, and stays off over `max_error`.
+  - The torque law has unit tests (`colcon test --packages-select fr3_haptic_controller`).
   - Not yet run against the real robot.
 - Cameras (`fr3_cameras` on rebelfranka, 2026-11-26): wrist JPEG 30 Hz (~200 kB), RealSense color and aligned
   depth 30 Hz (compressed ~70 kB / ~100 kB). The published TF reproduces both calibrations exactly (0.0 mm), and
@@ -338,9 +378,11 @@ scripts/build_robot_usd.py   URDF -> assets/fr3/fr3.usd (+ configuration/), driv
 twin/                        config loader, ROS environment helper
 twin/commander_ui.py         target arm, target marker, commander link, panel modes and actions (rclpy)
 twin/panel.py                the "FR3 Twin" panel's widgets (header, mode tabs, per-mode controls, scene objects, message log)
+twin/haptic.py               Haptic tab's link to fr3_haptic_controller (sim arm - real arm error, stiffness, status)
 twin/scene_objects.py        boxes / cylinders / spheres with colliders under /World/objects; layout in config/objects.yaml
 twin/commander_selftest.py   scripted panel run (TWIN_COMMANDER_SELFTEST=1); with dry_run:=false use mock_robot only
 robot_side/fr3_twin_commander  ROS 2 package for rebelfranka: commander (plans + live follow), kinematics/planner/follow (shared with the twin), mock_robot, check
+robot_side/fr3_haptic_controller  ros2_control C++ controller for the Haptic mode (spring toward the blocked twin arm)
 robot_side/fr3_twin_bringup  ROS 2 package for rebelfranka: one-launch stack (driver, gripper, controllers, commander) + fr3twin script
 robot_side/fr3_foxglove      ROS 2 package for rebelfranka: fr3_viz + read-only foxglove_bridge launch
 robot_side/fr3_cameras       ROS 2 package for rebelfranka: wrist webcam + RealSense topics, calibration TF

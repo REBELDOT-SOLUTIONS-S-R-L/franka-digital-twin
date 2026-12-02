@@ -239,6 +239,73 @@ class SelfTest:
         err = float(np.max(np.abs(c.q_target - link.q_real)))
         self._check(ok and visible(0) and visible(1) and err < 1e-3 and c.panel.sec_plan.visible,
                     f"Plan: targets shown again on the robot ({err:.4f} rad): {link.status.get('message')}")
+        # Haptic. A fixed box 4 cm under the gripper; the (mock) real arm moves 8 cm down through it
+        # in Plan (the commander only knows the table), so the simulated arm gets blocked on the box.
+        c.objects.delete_all()
+        c.sync_to_robot()
+        yield
+        tcp_world = c.world_T_base @ c.model.tcp(link.q_real)
+        top = tcp_world[2, 3] - 0.04
+        c.objects.add("box", True, translate=[tcp_world[0, 3], tcp_world[1, 3], top - 0.03], scale=[0.14, 0.14, 0.06])
+        c.move_marker_by([0.0, 0.0, -0.08])
+        yield
+        c.plan()
+        ok = yield from self._wait(lambda: c._accepted_plan() is not None, 10.0)
+        self._check(ok, f"plan 8 cm down through the box (the commander does not know scene objects): {link.status.get('message')}")
+        c.execute()
+        yield
+        c.execute()
+        free_err, blocked = 0.0, False
+        end = time.monotonic() + 20.0
+        while time.monotonic() < end:
+            e = c.haptic_error()
+            sim_tcp_z = (c.world_T_base @ c.model.tcp(c.sim_joints()))[2, 3]
+            if e is not None and sim_tcp_z > top + 0.03 and link.state() == "executing":
+                free_err = max(free_err, float(np.max(np.abs(e))))
+            if link.state() == "disarmed" and not c._run_chain and c.exec_since is None and time.monotonic() > end - 18.0:
+                break
+            yield
+        yield from self._wait(lambda: False, 1.0)
+        e = c.haptic_error()
+        sim_tcp_z = (c.world_T_base @ c.model.tcp(c.sim_joints()))[2, 3]
+        real_tcp_z = (c.world_T_base @ c.model.tcp(link.q_real))[2, 3]
+        self._check(free_err < 0.01, f"while the sim arm moves freely, sim - real stays inside the deadband ({free_err:.4f} rad)")
+        self._check(real_tcp_z < top - 0.03 and sim_tcp_z > top - 0.005 and float(np.max(np.abs(e))) > 0.02,
+                    f"the box blocks the simulated arm: real TCP {(real_tcp_z - top) * 1000:.0f} mm, sim TCP "
+                    f"{(sim_tcp_z - top) * 1000:.0f} mm from the box top; sim - real up to {float(np.max(np.abs(e))):.3f} rad")
+        c.select_mode("haptic")
+        ok = yield from self._wait(lambda: link.mode() == "haptic" and c.haptic.controller_alive(), 8.0)
+        yield from self._wait(lambda: False, 0.5)
+        st = c.haptic.status or {}
+        self._check("/World/gripper_target" not in omni.usd.get_context().get_selection().get_selected_prim_paths(),
+                    "the hidden gripper target is deselected (no stray move gizmo)")
+        self._check(ok and c.panel.sec_haptic.visible and not visible(0) and not visible(1) and st.get("fresh")
+                    and st.get("max_error", 0) > 0.02 and "Contact" in c.panel.lbl_activity.text,
+                    f"Haptic: robot mode haptic, the controller receives the error ({st.get('max_error', 0):.3f} rad, "
+                    f"torque {st.get('max_tau', 0):.1f} N*m), panel '{c.panel.lbl_activity.text}'")
+        if os.environ.get("TWIN_UI_SCREENSHOT_HAPTIC"):  # whole window in contact (UI drawn only with --livestream)
+            yield from self._wait(lambda: False, 0.8)
+            import omni.renderer_capture
+
+            omni.renderer_capture.acquire_renderer_capture_interface().capture_next_frame_swapchain(
+                os.path.abspath(os.environ["TWIN_UI_SCREENSHOT_HAPTIC"]))
+            for _ in range(5):  # the capture happens on a later frame
+                yield
+        c.panel.stiff_slider.model.set_value(200.0)
+        ok = yield from self._wait(lambda: abs((c.haptic.status or {}).get("scale", 0) - 2.0) < 1e-6, 3.0)
+        self._check(ok and "200" in c.panel.lbl_stiff.text, f"stiffness slider 200 % reaches the controller: {c.panel.lbl_stiff.text}")
+        c.panel.stiff_slider.model.set_value(100.0)
+        c.objects.delete_all()
+        ok = yield from self._wait(lambda: c.haptic.contact() == 0.0, 5.0)
+        yield from self._wait(lambda: False, 0.5)
+        e = c.haptic_error()
+        self._check(ok and float(np.max(np.abs(e))) < 0.005 and c.panel.lbl_activity.text == "Free",
+                    f"box removed: the sim arm rejoins the robot ({float(np.max(np.abs(e))):.4f} rad), panel 'Free'")
+        c.stop()
+        ok = yield from self._wait(lambda: link.mode() == "idle" and c.ui_mode == "monitor", 8.0)
+        self._check(ok, f"STOP in Haptic switches to Monitor: {link.status.get('message')}")
+        c.select_mode("plan")
+        yield from self._wait(lambda: link.mode() == link.twin_mode(), 8.0)
         # Scene objects: a fixed box (static collider), a movable sphere that drops onto the table,
         # save / load of the layout (to a temporary file, not config/objects.yaml).
         import tempfile

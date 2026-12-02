@@ -34,7 +34,9 @@ from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import JointState
+from std_msgs.msg import Float64, Float64MultiArray
 from trajectory_msgs.msg import JointTrajectory
 
 from .kinematics import ARM_JOINTS
@@ -45,7 +47,8 @@ READY = [0.0, -0.785398, 0.0, -2.356194, 0.0, 1.570796, 0.785398]
 class MockRobot(Node):
     def __init__(self, rate: float, controller_state: str = "active"):
         super().__init__("mock_fr3")
-        self.controllers = {"fr3_arm_controller": controller_state, "gravity_compensation_example_controller": "inactive"}
+        self.controllers = {"fr3_arm_controller": controller_state, "gravity_compensation_example_controller": "inactive",
+                            "fr3_haptic_controller": "inactive"}
         self.q = np.array(READY)
         self.finger = 0.04
         self.lock = threading.Lock()
@@ -68,10 +71,34 @@ class MockRobot(Node):
         self.create_subscription(JointTrajectory, "/fr3_arm_controller/joint_trajectory", self._on_traj, 10,
                                  callback_group=group)
         self.create_timer(0.002, self._step_topic, callback_group=group)
+        # fr3_haptic_controller stand-in: status [gain, scale, fresh, max|error|, max|tau|, guard] from the twin's error
+        self.haptic_error, self.haptic_time, self.haptic_scale = None, 0.0, 1.0
+        self.create_subscription(JointState, "/fr3_haptic_controller/error", self._on_haptic_error, 1, callback_group=group)
+        self.create_subscription(Float64, "/fr3_haptic_controller/stiffness_scale", self._on_haptic_scale,
+                                 QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                                            durability=DurabilityPolicy.TRANSIENT_LOCAL), callback_group=group)
+        self.haptic_pub = self.create_publisher(Float64MultiArray, "/fr3_haptic_controller/status", 1)
+        self.create_timer(0.05, self._publish_haptic, callback_group=group)
         self.get_logger().warning("MOCK FR3 running: these joint states are SIMULATED.")
 
     def _now(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
+
+    def _on_haptic_error(self, msg: JointState):
+        self.haptic_error, self.haptic_time = np.array(msg.position[:7]), time.monotonic()
+
+    def _on_haptic_scale(self, msg: Float64):
+        self.haptic_scale = float(msg.data)
+
+    def _publish_haptic(self):
+        if self.controllers["fr3_haptic_controller"] != "active":
+            return
+        fresh = self.haptic_error is not None and time.monotonic() - self.haptic_time < 0.25
+        e = float(np.max(np.abs(self.haptic_error))) if fresh else 0.0
+        guard = fresh and e > 0.35
+        gain = self.haptic_scale if fresh and not guard else 0.0
+        tau = min(20.0, gain * 100.0 * max(0.0, e - 0.01))
+        self.haptic_pub.publish(Float64MultiArray(data=[gain, self.haptic_scale, float(fresh), e, tau, float(guard)]))
 
     @property
     def controller_state(self) -> str:
