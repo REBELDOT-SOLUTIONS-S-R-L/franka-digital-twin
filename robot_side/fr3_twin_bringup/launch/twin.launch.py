@@ -1,6 +1,6 @@
 """Robot-side stack for the Isaac Sim digital twin: one launch, one FCI connection.
 
-  ros2 launch fr3_twin_bringup twin.launch.py [mode:=idle|follow|freedrive] [dry_run:=true|false]
+  ros2 launch fr3_twin_bringup twin.launch.py [mode:=idle|twin|freedrive] [dry_run:=true|false]
       [robot_ip:=<fci-ip>] [use_fake_hardware:=false] [foxglove:=false] [cameras:=false]
 
 Starts franka_ros2's driver (ros2_control_node + FrankaHardwareInterface), the gripper,
@@ -27,7 +27,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 # Mode -> arm controller; keep in line with fr3_twin_commander's config/commander.yaml.
 MODES = {
     "idle": None,
-    "follow": "fr3_arm_controller",
+    "twin": "fr3_arm_controller",
     "freedrive": "gravity_compensation_example_controller",
 }
 
@@ -41,6 +41,7 @@ def _launch(name, package, file, **args):
 def _setup(context):
     arg = lambda name: LaunchConfiguration(name).perform(context)  # noqa: E731
     mode, robot_ip, fake = arg("mode"), arg("robot_ip"), arg("use_fake_hardware").lower() == "true"
+    mode = {"follow": "twin"}.get(mode, mode)  # earlier name
     if mode not in MODES:
         raise RuntimeError(f"mode:={mode} is not one of {list(MODES)}")
 

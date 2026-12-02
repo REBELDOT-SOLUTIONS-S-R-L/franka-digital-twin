@@ -11,7 +11,7 @@ the robot PC (`rebelfranka`).
 fr3twin start                     # mode idle, commander in DRY RUN; Ctrl+C stops everything
 fr3twin start --mode freedrive    # the arm floats as soon as it starts: hold it or keep it clear
 fr3twin start --live --bg         # commander can move the robot; runs in the background (survives logout)
-fr3twin mode freedrive            # or: idle, follow (also from the Mode row in the twin's panel)
+fr3twin mode freedrive            # or: idle, twin (the twin's panel tabs switch these too)
 fr3twin status                    # robot reachable? who holds FCI? mode, commander state
 fr3twin logs                      # follow a --bg stack's output
 fr3twin stop                      # brakes and disarms, then stops the stack
@@ -42,7 +42,7 @@ time, and that choice is the **mode**:
 | Mode | Active controller | Who moves the arm |
 |---|---|---|
 | `idle` | none: libfranka control stops and the robot holds its position | nobody |
-| `follow` | `fr3_arm_controller` (joint trajectory, effort interface, PD 600/30) | the twin, through `fr3_twin_commander` (move-then-confirm, live follow) |
+| `twin` | `fr3_arm_controller` (joint trajectory, effort interface, PD 600/30) | the twin, through `fr3_twin_commander` (the panel's Plan and Follow tabs) |
 | `freedrive` | `gravity_compensation_example_controller` (zero torque on top of the robot's gravity compensation) | your hand |
 
 All of them write the effort interface, so a switch is one atomic `switch_controllers` call. The
@@ -56,8 +56,8 @@ The commander does the switching (`/twin_commander/mode/<name>`, `std_srvs/Trigg
   the twin.
 - Mode switches work in a dry run too. They decide who may move the arm, but don't send motions.
 
-In the twin, the *Mode* row in the panel's *Robot* section shows and switches the mode. In freedrive the
-orange target is hidden. When you leave freedrive, the target comes back on the arm.
+In the twin, the panel's tabs pick the mode: Monitor = idle, Plan and Follow = twin, Freedrive = freedrive.
+In freedrive, STOP also switches to idle (the arm holds still). `follow` is still accepted as the old name of `twin`.
 
 ## What the launch starts
 

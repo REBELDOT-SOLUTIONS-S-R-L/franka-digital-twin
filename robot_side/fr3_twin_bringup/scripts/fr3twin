@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # fr3twin: the robot-side stack of the FR3 digital twin on the robot PC.
 #
-#   fr3twin start [--mode idle|follow|freedrive] [--live] [--bg] [--foxglove] [--cameras] [--fake]
-#   fr3twin mode idle|follow|freedrive     switch who moves the arm (also from the twin's panel)
+#   fr3twin start [--mode idle|twin|freedrive] [--live] [--bg] [--foxglove] [--cameras] [--fake]
+#   fr3twin mode idle|twin|freedrive       switch who moves the arm (also from the twin's panel)
 #   fr3twin status                         robot reachability, who holds FCI, mode, commander state
 #   fr3twin stop                           stop the stack (brakes and disarms first)
 #   fr3twin logs                           follow the output of a --bg stack
@@ -17,7 +17,7 @@ FCI_IP="${FR3_IP:-<fci-ip>}"
 FRANKA_WS="${FRANKA_ROS2_WS:-$HOME/workspace/franka_ros2_ws}"
 TWIN_WS="${FR3_TWIN_WS:-$HOME/fr3_ws}"
 UNIT=fr3twin
-MODES="idle follow freedrive"
+MODES="idle twin freedrive"
 
 if [[ -t 1 ]]; then
     RED=$'\e[31m' YEL=$'\e[33m' GRN=$'\e[32m' BLD=$'\e[1m' RST=$'\e[0m'
@@ -130,6 +130,7 @@ cmd_start() {
         esac
         shift
     done
+    [[ "$mode" == follow ]] && mode=twin  # earlier name
     [[ " $MODES " == *" $mode "* ]] || die "--mode must be one of: $MODES"
     preflight "$fake" || die "not started"
 
@@ -137,7 +138,7 @@ cmd_start() {
     [[ "$live" == true ]] && dry=false
     local args=(mode:="$mode" dry_run:="$dry" robot_ip:="$FCI_IP" use_fake_hardware:="$fake"
                 foxglove:="$foxglove" cameras:="$cameras")
-    echo "${BLD}Starting the twin stack${RST}: mode $mode, commander $([[ $dry == true ]] && echo 'DRY RUN' || echo "${RED}LIVE (can move the robot)${RST}")"
+    echo "${BLD}Starting the twin stack${RST}: mode $mode, commander $([[ $dry == true ]] && echo 'SIMULATION ONLY (cannot move the robot; --live allows it)' || echo "${RED}LIVE (can move the robot)${RST}")"
     [[ "$mode" == freedrive ]] && warn "freedrive: the arm floats as soon as the controller starts; hold it or keep it clear"
 
     if [[ "$bg" == false ]]; then
@@ -223,6 +224,7 @@ cmd_status() {
 }
 
 cmd_mode() {
+    [[ "${1:-}" == follow ]] && set -- twin  # earlier name
     [[ $# -eq 1 && " $MODES " == *" $1 "* ]] || die "usage: fr3twin mode {${MODES// /|}}"
     stack_running || die "the twin stack is not running (fr3twin start)"
     ros_env

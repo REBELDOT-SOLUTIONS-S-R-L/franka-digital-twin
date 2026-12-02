@@ -1,7 +1,7 @@
 """twinctl: command-line access to fr3_twin_commander (used by the fr3twin script).
 
   twinctl status            print the commander's status once
-  twinctl mode <name>       switch mode (idle, follow, freedrive) and wait for the outcome
+  twinctl mode <name>       switch the robot mode (idle, twin, freedrive) and wait for the outcome
   twinctl stop              stop and disarm (brakes a live follow)
 """
 
@@ -36,7 +36,7 @@ class Ctl:
                 return True
         return False
 
-    def fresh_status(self, timeout: float = 3.0) -> dict | None:
+    def fresh_status(self, timeout: float = 8.0) -> dict | None:  # discovering a new node can take seconds
         since = time.monotonic()
         self.wait(lambda: self.status is not None and self.status_time >= since, timeout)
         return self.status if self.status is not None and self.status_time >= since else None
@@ -53,7 +53,7 @@ class Ctl:
 def _print_status(st: dict) -> None:
     age = st.get("robot_state_age")
     print(f"mode:        {st.get('mode') or 'unknown'}" + (f" (switching to {st['mode_switching']})" if st.get("mode_switching") else ""))
-    print(f"commander:   {st.get('state')}" + ("  [DRY RUN]" if st.get("dry_run") else "  [LIVE: can move the robot]"))
+    print(f"commander:   {st.get('state')}" + ("  [SIMULATION ONLY: cannot move the robot]" if st.get("dry_run") else "  [LIVE: can move the robot]"))
     print(f"arm control: fr3_arm_controller {st.get('controller_state') or 'unknown'}")
     print(f"joints:      " + ("none" if age is None else f"{age * 1000:.0f} ms old"))
     print(f"message:     {st.get('message')}")
@@ -84,6 +84,7 @@ def main() -> None:
             print(res.message if res else "no answer from the commander")
             code = 0 if res and res.success else 1
         elif args.cmd == "mode":
+            args.name = {"follow": st.get("twin_mode") or "twin"}.get(args.name, args.name)  # earlier name
             modes = st.get("modes") or []
             if args.name not in modes:
                 print(f"unknown mode {args.name!r}; available: {', '.join(modes)}", file=sys.stderr)

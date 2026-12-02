@@ -60,8 +60,9 @@ class MockRobot(Node):
         cancel = lambda goal: CancelResponse.ACCEPT  # noqa: E731
         ActionServer(self, FollowJointTrajectory, "/fr3_arm_controller/follow_joint_trajectory", self._follow,
                      goal_callback=accept, cancel_callback=cancel, callback_group=group)
+        # franka_gripper is its own node: it does not depend on the arm controllers.
         ActionServer(self, GripperCommand, "/franka_gripper/gripper_action", self._grip,
-                     goal_callback=accept, cancel_callback=cancel, callback_group=group)
+                     goal_callback=lambda goal: GoalResponse.ACCEPT, cancel_callback=cancel, callback_group=group)
         self.topic_traj = None  # (receipt time, start time, times[], points[]) in ROS seconds
         self.topic_count = 0
         self.create_subscription(JointTrajectory, "/fr3_arm_controller/joint_trajectory", self._on_traj, 10,

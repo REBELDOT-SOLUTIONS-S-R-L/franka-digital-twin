@@ -74,21 +74,50 @@ broadcasters and `fr3_twin_commander` from one launch (`robot_side/fr3_twin_brin
 fr3twin start                     # mode idle, commander in DRY RUN; Ctrl+C stops everything
 fr3twin start --mode freedrive    # move the arm by hand; the twin mirrors it
 fr3twin start --live --bg         # commander can move the robot; background, survives logout
-fr3twin mode idle|follow|freedrive
+fr3twin mode idle|twin|freedrive
 fr3twin status | logs | stop
 ```
 Before starting, it checks that the robot answers and that nothing on the PC holds FCI (Telekinesis job,
 `fr3_state_publisher`, another driver). If something does, it names it.
 `./run.sh deploy-robot` installs it to `~/.local/bin/fr3twin`.
 
-The **mode** is which arm controller runs:
+The **robot mode** is which arm controller runs:
 - **idle:** none; the robot holds its position.
-- **follow:** `fr3_arm_controller`; the twin moves the robot (both workflows below).
+- **twin:** `fr3_arm_controller`; the twin moves the robot (Plan and Follow below). `follow` is accepted as its earlier name.
 - **freedrive:** gravity compensation; you move the arm by hand.
 
-Switching never restarts the driver. Switch from `fr3twin mode` or from the **Mode** row in the panel's
-*Robot* section. The commander disarms first and refuses to switch, except to idle, while the arm moves.
-In freedrive the orange target is hidden. Details are in `robot_side/fr3_twin_bringup/README.md`.
+Switching never restarts the driver. The commander disarms first and refuses to switch, except to idle, while the arm moves.
+Details are in `robot_side/fr3_twin_bringup/README.md`.
+
+Whether the commander may move the robot at all is decided **on rebelfranka**. `fr3twin start` gives
+*simulation only*: everything is planned and checked, but nothing is sent. `fr3twin start --live` lets it move the robot.
+The twin's header shows which one is running, and the twin cannot change it.
+
+## The twin's panel
+
+![panel](logs/follow_panel.png)
+
+The *FR3 Twin* panel is docked right of the viewport. Its parts, top to bottom:
+- **Header (always visible):**
+  - the robot stack's connection;
+  - **SIMULATION ONLY** (orange) or **LIVE ROBOT** (red);
+  - joint age, gripper opening and TCP position;
+  - a full-width **STOP**.
+- **Mode tabs**, one choice for everything:
+
+| Tab | Robot mode | The real arm is moved by | Shown in the sim | Controls |
+|---|---|---|---|---|
+| **Monitor** | idle | nobody (it holds still) | the mirror only | gripper Open / Close |
+| **Plan** | twin | the twin, after you confirm | orange target arm + gripper | Target, Joints, Plan, Preview, Execute |
+| **Follow** | twin | the twin, continuously | orange gripper; the target arm only while the robot lags or the target is refused (red) | Target, Joints, Start following / Pause |
+| **Freedrive** | freedrive | your hand | the mirror only | gripper Open / Close |
+| **Haptic** | (not built yet) | | | |
+
+- **Mode changes from elsewhere show up.** The tabs show the commander's mode, so a change made with `fr3twin mode`,
+  or by STOP, appears in the panel. A refused switch (for example, the arm is moving) falls back after a few seconds,
+  and the reason is in the log.
+- **STOP** brakes and disarms in every mode. In Freedrive it also switches to Monitor, so the arm holds still.
+- **Message log:** the last six messages, newest first, with refusals highlighted.
 
 ## Moving the real robot: move, then confirm
 
@@ -103,21 +132,21 @@ source in `robot_side/`). The twin only proposes goals. The commander plans each
 - A TCP workspace box.
 - Speed caps: 0.5 rad/s per joint and 0.1 m/s at the TCP.
 
-It moves the robot only after an explicit Arm + Execute. During motion it cancels if the robot deviates from the plan or
+It moves the robot only after Execute is clicked twice (the second click within 3 s). During motion it cancels if the robot deviates from the plan or
 joint states stop.
 
-**In the twin**, use the *FR3 Twin Commander* panel, docked right of the viewport:
+**In the twin**, choose the **Plan** tab:
 - **Target.** *Target = robot* starts from the real pose. The orange gripper (`/World/gripper_target`) is the goal for the hand: click it and drag it (W = move, E = rotate).
   - The snap menu sets the viewport's snap tool. *Snap to surface* puts the gripper on the surface under the cursor and turns it to approach that surface head-on. *Snap to object centre* puts the TCP on an object's origin. *Snap off* is the default.
   - The target arm follows by IK, and the panel shows when the pose is unreachable.
 - **Joints.** One slider per joint (degrees) plus the gripper opening (mm). These sliders and the gripper move together.
 - **Plan.** *Plan* asks the commander, which answers with a green TCP path and the duration, or the reason it refuses. *Preview* plays the motion on the target arm, and *Loop* repeats it. Any change to the target afterwards invalidates the plan.
-- **Robot.** *Mode* switches the robot between Idle, Follow and Freedrive; it must be in Follow to move it from here. *Armed / Disarmed* is a toggle. *EXECUTE* runs the plan, and *STOP* cancels and disarms. The bar under the status line sweeps while planning and fills while the robot moves.
+- **Execute.** The first click turns it amber ("Click again to run 2.3 s"), and a second click within 3 s runs the plan. The panel arms the commander, executes, and disarms again when the motion ends. When Execute can't run, it says why (no plan, target changed, executing). The bar sweeps while planning and fills while the robot moves.
 
 **On rebelfranka.**
 ```bash
-fr3twin start --mode follow          # DRY RUN: plans and validates, cannot move anything
-fr3twin start --mode follow --live   # real motion, after the dry run looks right
+fr3twin start --mode twin          # simulation only: plans and validates, cannot move anything
+fr3twin start --mode twin --live   # real motion, after the simulation-only run looks right
 ```
 The mirror follows `/franka/joint_states` and `/franka_gripper/joint_states` while this stack runs.
 The older two-launch way (`franka_fr3_moveit_config moveit.launch.py` plus `fr3_twin_commander commander.launch.py`)
@@ -129,13 +158,14 @@ Limits live in `robot_side/fr3_twin_commander/config/commander.yaml`. Details ar
 
 ![live follow](logs/follow_panel.png)
 
-1. Click **Live follow OFF** in the *Robot* section; it turns to *ON*. The target jumps to the robot's current pose, and Plan / Preview / Execute are disabled.
-2. Click **Disarmed**. The panel first puts the target back on the robot, then arms. Arming never moves the robot, because the commander refuses to arm unless the target is at the robot (0.02 rad).
+1. Choose the **Follow** tab. The target jumps to the robot's current pose.
+2. Click **Start following**. The panel first puts the target back on the robot, then arms. Starting never moves the robot, because the commander refuses to arm unless the target is at the robot (0.02 rad).
 3. Move the target: drag or snap the gripper, or use the joint and grip sliders. The real robot follows.
    - The bar shows how far the robot trails the target.
+   - The orange target arm appears only while the robot lags behind the target. It turns red when the target is refused.
    - The speed caps are the same as for plans (0.5 rad/s per joint, 1 rad/s², 0.1 m/s at the TCP), so a fast drag leaves the robot behind; it catches up.
    - The gripper moves once its target has been still for 0.3 s.
-4. *Disarmed*, **STOP**, or *Live follow OFF* brakes the robot (2 rad/s²) and disarms.
+4. **Pause**, **STOP**, or another tab brakes the robot (2 rad/s²) and disarms.
 
 How it works:
 - The twin streams its target to `/twin_commander/follow_goal` at 30 Hz.
@@ -266,12 +296,17 @@ Simulation choices (in `config/twin.yaml`):
   - The motion generator was tested numerically: acceleration ≤ 1 rad/s², no velocity jump when the target changes, an exact stop at the target, and TCP ≤ 0.1 m/s.
   - Arming and executing are refused unless the controller manager reports `fr3_arm_controller` as **active**. On 2026-11-25 it had failed to start because the robot was "User stopped", and its action server and topic still existed.
   - Not tested against the real `fr3_arm_controller`: its jazzy JTC (4.42) streaming behaviour is mimicked by the mock, including rejecting trajectories that do not end at rest.
-- Modes and `fr3twin` (2026-12-02), without the robot:
-  - The twin self-test against `mock_robot` passes on domain 77, including the new mode steps. Freedrive hides the target and
-    lights its button, arming is refused in freedrive, and Follow shows the target again on the arm.
+- Panel tabs, modes and `fr3twin` (2026-12-02), without the robot:
+  - The twin self-test against `mock_robot` (domain 77) passes in full, live and simulation only. It covers:
+    - the two-click Execute, a plan running only once, and disarming after the run;
+    - in Follow, the target arm hiding when on the robot and showing when away or refused;
+    - Start following and Pause;
+    - in Freedrive, targets hidden, and STOP switching to Monitor;
+    - gripper Open and Close in Monitor;
+    - back in Plan, targets shown again on the arm.
   - On rebelfranka, `fr3twin start --fake --bg` with ros2_control mock hardware (domain 77, localhost) works:
-    - it starts in idle;
-    - `fr3twin mode freedrive`, `follow` and `idle` each switch the real controller manager's controllers;
+    - `fr3twin mode freedrive`, `idle`, `twin` and `follow` (alias) each switch the real controller manager's controllers;
+    - STOP in freedrive switches to idle;
     - a second `start` is refused;
     - `fr3twin stop` shuts the stack down.
   - Not yet run against the real robot.
@@ -291,7 +326,8 @@ scripts/ros_check.py         standalone rclpy test client (bundled Jazzy rclpy)
 scripts/generate_urdf.sh     franka_description xacro -> assets/fr3/fr3.urdf + meshes
 scripts/build_robot_usd.py   URDF -> assets/fr3/fr3.usd (+ configuration/), drives, masses
 twin/                        config loader, ROS environment helper
-twin/commander_ui.py         target arm, target marker, commander panel (rclpy)
+twin/commander_ui.py         target arm, target marker, commander link, panel modes and actions (rclpy)
+twin/panel.py                the "FR3 Twin" panel's widgets (header, mode tabs, per-mode controls, message log)
 twin/commander_selftest.py   scripted panel run (TWIN_COMMANDER_SELFTEST=1); with dry_run:=false use mock_robot only
 robot_side/fr3_twin_commander  ROS 2 package for rebelfranka: commander (plans + live follow), kinematics/planner/follow (shared with the twin), mock_robot, check
 robot_side/fr3_twin_bringup  ROS 2 package for rebelfranka: one-launch stack (driver, gripper, controllers, commander) + fr3twin script

@@ -1,22 +1,26 @@
-"""Twin side of the sim-to-real link: a target you pose in Isaac Sim, and a panel that asks
-fr3_twin_commander (on the robot laptop) to move the real FR3 there, in one of two modes:
+"""Twin side of the sim-to-real link: the target you pose in Isaac Sim, and the "FR3 Twin" panel.
 
-- Move, then confirm: plan, preview, arm, execute.
-- Live follow: toggle it on (the target jumps to the robot), arm, and the robot follows the
-  target as you move it. The target turns red when the commander refuses to follow it.
+The panel has one list of modes. Each sets the robot's arm controller (through fr3_twin_commander,
+on the robot laptop), which targets are shown, and which controls are offered:
 
-Both need the robot in "follow" mode. The Mode row switches the arm controller on the robot
-(through the commander): Idle (the robot holds still), Follow (the twin moves it), Freedrive
-(zero torque, move the arm by hand; the target is hidden and the twin just mirrors the arm).
+  Monitor    robot holds still (robot mode idle)            no target    gripper open / close
+  Plan       twin moves it after you confirm (mode twin)    target       plan, preview, Execute (click twice)
+  Follow     twin moves it continuously (mode twin)         gripper      Start following / Pause
+  Freedrive  you move it by hand (mode freedrive)           no target    gripper open / close
+  Haptic     (not built yet)
+
+The panel follows the commander: a mode changed elsewhere (fr3twin mode) or refused shows up here.
+Whether the commander may move the robot at all (live or simulation only) is decided on the robot
+PC (`fr3twin start --live`); the header shows it.
 
 - Gripper target (/World/gripper_target): a copy of the Franka Hand. Drag it (W / E), or snap it onto
   an object's surface or centre; the target arm follows by IK. Its frame is the TCP with +Z pointing
   out of the back of the hand, so surface snap (which aligns +Z with the surface normal) makes the
   gripper approach the surface head-on.
 - Target arm: translucent FR3 without physics, posed by forward kinematics (the same model the
-  commander checks with). Its own hand is shown only while previewing.
-- Panel "FR3 Twin Commander": target, joint sliders, plan / preview, live follow, arm, execute, STOP.
-  All checks and the motion itself happen in the commander; this side only proposes goals.
+  commander checks with). Its own hand is shown only while previewing. In Follow it is shown only
+  while the robot lags behind the target or the target is refused (then red).
+All checks and the motion itself happen in the commander; this side only proposes goals.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from collections import deque
 
 import carb.settings
 import numpy as np
@@ -45,7 +50,14 @@ LATEST = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
 HAND_LINKS = ("fr3_hand", "fr3_leftfinger", "fr3_rightfinger")
 FLIP = np.diag([1.0, -1.0, -1.0, 1.0])  # TCP <-> grasp frame (180 deg about x): +Z out of the back of the hand
 
-MODES = {"idle": "Idle", "follow": "Follow", "freedrive": "Freedrive"}  # commander mode: button label
+# Panel mode: (robot mode, live follow on). "twin" is replaced by the commander's twin_mode.
+UI_MODES = {
+    "monitor": ("idle", False),
+    "plan": ("twin", False),
+    "follow": ("twin", True),
+    "freedrive": ("freedrive", False),
+}
+SHOW_GRIPPER = ("plan", "follow")       # modes with a target to drag
 
 SNAP = "/exts/omni.kit.manipulator.tool.snap"
 SNAP_MODES = {  # label: (enabled, providers, conform to the surface normal)
@@ -178,6 +190,8 @@ class GripperTarget:
         self.op.Set(_gf_from_np(world_T))
 
 
+
+
 # ---------------------------------------------------------------------------- ROS link
 class CommanderLink:
     def __init__(self, ns: str, state_topics: list[str]):
@@ -202,8 +216,11 @@ class CommanderLink:
         self.stop_cli = self.node.create_client(Trigger, f"{ns}/stop")
         self.follow_cli = self.node.create_client(SetBool, f"{ns}/follow")
         self.follow_pub = self.node.create_publisher(JointState, f"{ns}/follow_goal", 1)
-        self.mode_cli = {m: self.node.create_client(Trigger, f"{ns}/mode/{m}") for m in MODES}
+        self.mode_cli = {m: self.node.create_client(Trigger, f"{ns}/mode/{m}") for m in ("idle", "twin", "freedrive")}
+        self.gripper_cli = {w: self.node.create_client(Trigger, f"{ns}/gripper/{w}") for w in ("open", "close")}
         self.last_reply, self.reply_time = "", 0.0
+        self.log: deque = deque(maxlen=6)   # (clock time, text, warn), newest last
+        self._last_message = None
 
     def _on_joints(self, msg: JointState) -> None:
         pos = dict(zip(msg.name, msg.position))
@@ -215,12 +232,23 @@ class CommanderLink:
 
     def _on_status(self, msg: String) -> None:
         self.status, self.status_time = json.loads(msg.data), time.monotonic()
+        text = self.status.get("message", "")
+        if text and text != self._last_message:
+            self._last_message = text
+            warn = any(w in text for w in ("FAULT", "refused", "rejected", "FAILED", "not ", "no ", "cannot"))
+            self.note(text, warn)
 
     def _on_plan(self, msg: JointTrajectory) -> None:
         self.plan = msg
 
-    def reply(self, text: str) -> None:
+    def note(self, text: str, warn: bool = False) -> None:
+        """Add a line to the panel's message log (skipping an immediate repeat)."""
+        if not self.log or self.log[-1][1] != text:
+            self.log.append((time.strftime("%H:%M:%S"), text, warn))
+
+    def reply(self, text: str, warn: bool = False) -> None:
         self.last_reply, self.reply_time = text, time.monotonic()
+        self.note(text, warn)
 
     def spin(self) -> None:
         for _ in range(50):  # drain pending callbacks without blocking the render loop
@@ -235,6 +263,9 @@ class CommanderLink:
     def mode(self) -> str | None:
         return (self.status or {}).get("mode") if self.connected() else None
 
+    def twin_mode(self) -> str:
+        return (self.status or {}).get("twin_mode") or "twin"
+
     def send_goal(self, goal_id: str, q: np.ndarray, finger: float) -> None:
         msg = JointState(name=list(ARM_JOINTS) + [FINGER_JOINT], position=[float(v) for v in q] + [float(finger)])
         msg.header.frame_id = goal_id
@@ -246,21 +277,39 @@ class CommanderLink:
         msg.header.stamp = self.node.get_clock().now().to_msg()
         self.follow_pub.publish(msg)
 
-    def call(self, client, request, label: str) -> None:
+    def call(self, client, request, label: str, on_done=None) -> None:
+        """Call a commander service; on_done(success) runs with the answer. Successes are logged
+        through the commander's status message; failures here as well."""
         if not client.service_is_ready():
-            self.reply(f"{label}: commander not reachable")
+            self.reply(f"{label}: the robot stack is not reachable", warn=True)
+            if on_done is not None:
+                on_done(False)
             return
-        future = client.call_async(request)
-        future.add_done_callback(lambda f: self.reply(f"{label}: {f.result().message}"))
+
+        def done(future):
+            res = future.result()
+            self.last_reply, self.reply_time = f"{label}: {res.message}", time.monotonic()
+            if not res.success:
+                self.note(res.message, warn=True)
+            if on_done is not None:
+                on_done(bool(res.success))
+
+        client.call_async(request).add_done_callback(done)
 
     def shutdown(self) -> None:
         self.executor.shutdown()
         self.node.destroy_node()
 
 
-# ---------------------------------------------------------------------------- controller + panel
+# ---------------------------------------------------------------------------- controller
 class TwinCommander:
+    """Target, mode logic and the actions behind the panel's buttons (twin.panel draws it)."""
+
+    LAG_SHOW = (0.03, 0.01)     # rad / m: in Follow the target arm shows once the robot lags this much
+
     def __init__(self, stage, cfg: dict, usd_path: str, world_T_base: np.ndarray, urdf_path: str, q_init: np.ndarray):
+        from twin.panel import Panel
+
         c = cfg["commander"]
         self.stage, self.world_T_base = stage, world_T_base
         self.base_T_world = np.linalg.inv(world_T_base)
@@ -288,16 +337,20 @@ class TwinCommander:
         self.preview_start = None
         self.exec_since, self.exec_duration = None, 0.0
         self.synced_once = False
-        self.follow_on = False           # live follow toggle (the commander's mode follows it)
-        self._arm_countdown = None       # frames until the arm request, after syncing the target
+        self.ui_mode = "plan"            # panel mode (UI_MODES); follows the commander's status
+        self._mode_requested = 0.0       # when the user last picked a mode
+        self._status_seen = False
+        self.confirm_until = None        # Execute was clicked once: a second click before this runs it
+        self._run_chain = False          # arm -> execute in flight / running: disarm when it ends
+        self._run_started = 0.0
+        self._used_plan = None
+        self._arm_countdown = None       # frames until the follow arm request, after syncing the target
         self._follow_sent = 0.0
-        self._follow_reconciled = 0.0
         self._path_key = "unset"
-        self._suppress = False
-        self._targets_visible = True
-        self._target_paths = (c["target_prim"], c["gripper_prim"])
+        self._visible = {}               # prim path -> shown
         self.arm.set_pose(self.q_target, self.finger_target)
         self.arm.set_hand_visible(False)
+        self._target_paths = (c["target_prim"], c["gripper_prim"])
 
         ctx = omni.usd.get_context()
         for path in (c["target_prim"], c["path_prim"]):
@@ -307,8 +360,55 @@ class TwinCommander:
         self.settings.set(f"/persistent{SNAP}/conformUpAxis", "Z")
         self.settings.set("/app/transform/operation", "move")
         ctx.get_selection().set_selected_prim_paths([c["gripper_prim"]], True)
-        self._build_window()
+        self.panel = Panel(self)
         self.set_snap("Snap off")
+
+    # -------------------------------------------------------------- modes
+    @property
+    def follow_on(self) -> bool:
+        return self.ui_mode == "follow"
+
+    def status_ui_mode(self) -> str | None:
+        """The panel mode the commander is in, or None while it is offline or switching."""
+        st = self.link.status or {}
+        if not self.link.connected() or st.get("mode_switching"):
+            return None
+        mode = st.get("mode")
+        if mode in (None, self.link.twin_mode()):  # None: commander without a driver (test / dry run)
+            return "follow" if st.get("follow") else "plan"
+        if mode == "idle":
+            return "monitor"
+        return mode if mode in UI_MODES else "monitor"
+
+    def select_mode(self, mode: str) -> None:
+        """Panel mode button: switch live follow and the robot mode together."""
+        if mode not in UI_MODES or mode == self.ui_mode:
+            return
+        self.ui_mode, self._mode_requested = mode, time.monotonic()
+        self.confirm_until, self._arm_countdown = None, None
+        self.preview_start = self.planning_since = None
+        robot_mode, follow = UI_MODES[mode]
+        if robot_mode == "twin":
+            robot_mode = self.link.twin_mode()
+        if follow:
+            self.sync_to_robot()
+        st = self.link.status or {}
+        if bool(st.get("follow")) != follow or not self.link.connected():
+            self.link.call(self.link.follow_cli, SetBool.Request(data=follow), "live follow")
+        if st.get("mode") is not None and st.get("mode") != robot_mode:
+            self.link.call(self.link.mode_cli.get(robot_mode, self.link.mode_cli["twin"]), Trigger.Request(), f"mode {mode}")
+
+    def _reconcile_mode(self) -> None:
+        """Adopt the commander's mode when it differs for a while (switched elsewhere, or refused)."""
+        actual = self.status_ui_mode()
+        if actual is None:
+            return
+        if not self._status_seen:
+            self._status_seen = True
+            self.ui_mode = actual
+        elif actual != self.ui_mode and time.monotonic() - self._mode_requested > 4.0:
+            self.ui_mode = actual
+            self.confirm_until, self._arm_countdown = None, None
 
     # -------------------------------------------------------------- actions
     def sync_to_robot(self) -> None:
@@ -318,7 +418,6 @@ class TwinCommander:
         self.set_joints(self.link.q_real)
         if self.link.finger_real is not None:
             self.set_gripper(self.link.finger_real)
-        self.link.reply("target = robot")
 
     def set_joints(self, q) -> None:
         """Set the target joints directly (sliders); the gripper target follows by FK."""
@@ -343,78 +442,90 @@ class TwinCommander:
         self.snap_mode = mode
 
     def plan(self) -> None:
-        if self.follow_on:
-            self.link.reply("plan: turn live follow off first")
+        if self.ui_mode != "plan":
             return
         self.goal_count += 1
         self.goal_id = f"twin-{int(time.time())}-{self.goal_count}"
         self.planned_finger = self.finger_target
         self.planning_since = time.monotonic()
+        self.confirm_until = None
         self.link.send_goal(self.goal_id, self.q_target, self.finger_target)
 
     def preview(self) -> None:
-        if not self.follow_on and self._accepted_plan() is not None:
+        if self.ui_mode == "plan" and self._accepted_plan() is not None:
             self.preview_start = time.monotonic()
 
-    def toggle_arm(self) -> None:
-        self.set_armed(self.link.state() not in ("armed", "executing", "following"))
-
-    def set_armed(self, armed: bool) -> None:
-        if armed and self.follow_on:
-            # Arming live follow must not move the robot: put the target on the robot, stream it
-            # for a few frames, then arm (the commander checks that the target is at the robot).
-            self.sync_to_robot()
-            self._arm_countdown = 6
-            return
-        self._arm_countdown = None
-        self.link.call(self.link.arm_cli, SetBool.Request(data=armed), "arm" if armed else "disarm")
-
-    def set_follow(self, on: bool) -> None:
-        """Live follow on: the target jumps to the robot; arm to make the robot follow it."""
-        self.follow_on = bool(on)
-        self._arm_countdown = None
-        self.preview_start = self.planning_since = None
-        if self.follow_on:
-            self.sync_to_robot()
-        if self.follow_model.as_bool != self.follow_on:
-            self.follow_model.set_value(self.follow_on)
-        self._follow_reconciled = time.monotonic()
-        self.link.call(self.link.follow_cli, SetBool.Request(data=self.follow_on), "live follow")
+    def execute_reason(self) -> str:
+        """Why Execute cannot run now ("" if it can)."""
+        state = self.link.state()
+        if state == "offline":
+            return "The robot stack is not running"
+        if state == "executing" or self._run_chain:
+            return "Executing"
+        if self.status_ui_mode() not in (None, "plan"):
+            return "Switching mode"
+        if self._accepted_plan() is None:
+            return "Plan the current target first"
+        return ""
 
     def execute(self) -> None:
-        if self.follow_on:
-            self.link.reply("execute: turn live follow off first")
+        """Execute button: the first click asks for confirmation, a second one within 3 s runs
+        the plan (arm, then execute; the commander checks everything again)."""
+        why = self.execute_reason()
+        if why:
+            self.link.reply(f"Execute: {why.lower()}")
+            self.confirm_until = None
             return
-        if self._accepted_plan() is None:
-            self.link.reply("execute: plan the current target first")
+        now = time.monotonic()
+        if self.confirm_until is None or now > self.confirm_until:
+            self.confirm_until = now + 3.0
             return
+        self.confirm_until = None
         self.preview_start = None
-        self.link.call(self.link.exec_cli, Trigger.Request(), "execute")
+        self._used_plan = self.goal_id  # a plan runs once (the commander also refuses a second run)
+        self._run_chain, self._run_started = True, now
+
+        def armed(ok: bool) -> None:
+            if ok:
+                self.link.call(self.link.exec_cli, Trigger.Request(), "execute", on_done=executed)
+            else:
+                self._run_chain = False
+
+        def executed(ok: bool) -> None:
+            if not ok or (self.link.status or {}).get("dry_run"):
+                self._end_run()  # refused, or a dry run (nothing will execute)
+
+        self.link.call(self.link.arm_cli, SetBool.Request(data=True), "arm", on_done=armed)
+
+    def _end_run(self) -> None:
+        """A Plan-mode run is over: disarm (arming is implicit in Execute)."""
+        self._run_chain = False
+        if self.link.state() == "armed":
+            self.link.call(self.link.arm_cli, SetBool.Request(data=False), "disarm")
+
+    def start_following(self, start: bool) -> None:
+        """Follow mode: start (put the target on the robot, stream it, then arm) or pause (brake)."""
+        if self.ui_mode != "follow":
+            return
+        if start:
+            self.sync_to_robot()
+            self._arm_countdown = 6  # stream the synced target a few frames first: arming checks it
+            return
+        self._arm_countdown = None
+        self.link.call(self.link.arm_cli, SetBool.Request(data=False), "pause")
+
+    def gripper_cmd(self, close: bool) -> None:
+        self.link.call(self.link.gripper_cli["close" if close else "open"], Trigger.Request(), "gripper")
 
     def stop(self) -> None:
+        self._arm_countdown, self.confirm_until = None, None
+        self._mode_requested = 0.0  # Stop may switch the robot to idle: show it at once
         self.link.call(self.link.stop_cli, Trigger.Request(), "STOP")
-
-    def set_mode(self, mode: str) -> None:
-        """Switch the robot's arm controller (the commander disarms first)."""
-        if mode != "follow" and self.follow_on:
-            self.set_follow(False)
-        self.link.call(self.link.mode_cli[mode], Trigger.Request(), f"mode {mode}")
-
-    def _show_targets(self, visible: bool) -> None:
-        """Hide the target arm and gripper in freedrive: there is nothing to target."""
-        if visible == self._targets_visible:
-            return
-        self._targets_visible = visible
-        for path in self._target_paths:
-            img = UsdGeom.Imageable(self.stage.GetPrimAtPath(path))
-            img.MakeVisible() if visible else img.MakeInvisible()
-        if visible:
-            self.sync_to_robot()  # reappear on the arm, wherever the hand left it
 
     # -------------------------------------------------------------- per frame
     def update(self) -> None:
-        self._dock()
         self.link.spin()
+        self._reconcile_mode()
         if not self.synced_once and self.link.q_real is not None:
             self.synced_once = True
             self.sync_to_robot()
@@ -424,16 +535,30 @@ class TwinCommander:
             q, ep, er = self.model.ik(self.base_T_world @ g @ FLIP, self.q_target, margin=0.02)
             self.q_target, self.ik_error = q, (ep, er)
         self._update_follow()
-        self._show_targets(self.link.mode() != "freedrive")
-        plan = None if self.follow_on else self._accepted_plan()
+        plan = self._accepted_plan() if self.ui_mode == "plan" else None
         if self.planning_since is not None:
             last = (self.link.status or {}).get("last_plan") or {}
             if last.get("id") == self.goal_id or time.monotonic() - self.planning_since > 10.0:
                 self.planning_since = None
+        if self.confirm_until is not None and time.monotonic() > self.confirm_until:
+            self.confirm_until = None
         self._update_preview(plan)
         self._update_execution()
+        self._update_visibility()
         self._update_path(plan)
-        self._refresh(plan)
+        self.panel.refresh(plan)
+
+    def lag(self) -> tuple[float, float] | None:
+        """(joint, TCP) distance between the target and the real robot."""
+        if self.link.q_real is None:
+            return None
+        dq = float(np.max(np.abs(self.q_target - self.link.q_real)))
+        dx = float(np.linalg.norm(self.model.tcp(self.q_target)[:3, 3] - self.model.tcp(self.link.q_real)[:3, 3]))
+        return dq, dx
+
+    def blocked(self) -> str:
+        st = self.link.status or {}
+        return (st.get("follow_blocked") or "") if self.follow_on and self.link.state() == "following" else ""
 
     def _update_follow(self) -> None:
         now = time.monotonic()
@@ -444,14 +569,27 @@ class TwinCommander:
             self._arm_countdown -= 1
             if self._arm_countdown <= 0:
                 self._arm_countdown = None
-                self.link.call(self.link.arm_cli, SetBool.Request(data=True), "arm")
-        # Keep the commander's mode in line with the toggle (e.g. after either side restarted).
-        st = self.link.status or {}
-        if self.link.connected() and bool(st.get("follow")) != self.follow_on and now - self._follow_reconciled > 2.0:
-            self._follow_reconciled = now
-            self.link.call(self.link.follow_cli, SetBool.Request(data=self.follow_on), "live follow")
-        blocked = self.follow_on and self.link.state() == "following" and bool(st.get("follow_blocked"))
-        self._set_tint((0.9, 0.1, 0.1) if blocked else self.color)
+                self.link.call(self.link.arm_cli, SetBool.Request(data=True), "start following")
+        self._set_tint((0.9, 0.1, 0.1) if self.blocked() else self.color)
+
+    def _update_visibility(self) -> None:
+        """Which targets make sense in this mode (see the module docstring)."""
+        handle = self.ui_mode in SHOW_GRIPPER
+        arm = self.ui_mode == "plan"
+        if self.ui_mode == "follow":
+            lag = self.lag()
+            arm = bool(self.blocked()) or (lag is not None and (lag[0] > self.LAG_SHOW[0] or lag[1] > self.LAG_SHOW[1]))
+        if handle and not self._visible.get(self._target_paths[1], True):
+            self.sync_to_robot()  # the target comes back on the arm, wherever it was moved meanwhile
+        self._show(self._target_paths[1], handle)
+        self._show(self._target_paths[0], arm)
+
+    def _show(self, path: str, visible: bool) -> None:
+        if self._visible.get(path) == visible:
+            return
+        self._visible[path] = visible
+        img = UsdGeom.Imageable(self.stage.GetPrimAtPath(path))
+        img.MakeVisible() if visible else img.MakeInvisible()
 
     def _set_tint(self, color) -> None:
         if color == self._tint:
@@ -466,7 +604,7 @@ class TwinCommander:
             t = time.monotonic() - self.preview_start
             times = [p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in plan.points]
             if t > times[-1] + 0.5:  # end reached (after a short hold at the goal)
-                if self.loop_model.as_bool:
+                if self.panel.loop_model.as_bool:
                     self.preview_start = time.monotonic()
                     return
             else:
@@ -479,16 +617,21 @@ class TwinCommander:
         self.arm.set_hand_visible(False)
 
     def _update_execution(self) -> None:
-        executing = self.link.state() == "executing"
+        state = self.link.state()
+        executing = state == "executing"
         if executing and self.exec_since is None:
             self.exec_since = time.monotonic()
             self.exec_duration = float(((self.link.status or {}).get("last_plan") or {}).get("duration") or 0.0)
-        elif not executing:
+        elif not executing and self.exec_since is not None:
             self.exec_since = None
+            if self._run_chain:
+                self._end_run()
+        elif self._run_chain and not executing and time.monotonic() - self._run_started > 5.0:
+            self._end_run()  # never started (stopped, or an answer was lost)
 
     def _accepted_plan(self) -> JointTrajectory | None:
         p = self.link.plan
-        if p is None or p.header.frame_id != self.goal_id:
+        if p is None or p.header.frame_id != self.goal_id or self.goal_id == self._used_plan:
             return None
         if not np.allclose(np.array(p.points[-1].positions), self.q_target, atol=1e-4):
             return None  # target moved since planning
@@ -517,204 +660,6 @@ class TwinCommander:
         self.path.CreatePointsAttr(Vt.Vec3fArray([Gf.Vec3f(*map(float, p)) for p in xyz]))
         self.path.CreateCurveVertexCountsAttr(Vt.IntArray([len(xyz)]))
         self.path.CreateDisplayColorAttr([Gf.Vec3f(0.1, 0.85, 0.2)])
-
-    # -------------------------------------------------------------- UI
-    def _build_window(self) -> None:
-        self.window = ui.Window("FR3 Twin Commander", width=420, height=720)
-        big = {"font_size": 20}
-        with self.window.frame:
-            with ui.ScrollingFrame():
-                with ui.VStack(spacing=6, height=0):
-                    self.lbl_conn = ui.Label("")
-                    with ui.ZStack(height=20):  # activity bar: progress, or a sweeping block as spinner
-                        ui.Rectangle(style={"background_color": 0xFF2A2A2A})
-                        with ui.HStack():
-                            self.bar_lead = ui.Spacer(width=ui.Percent(0))
-                            self.bar = ui.Rectangle(width=ui.Percent(0), style={"background_color": 0xFF3A9A3A})
-                            ui.Spacer()
-                        self.lbl_activity = ui.Label("", alignment=ui.Alignment.CENTER)
-                    self.lbl_info = ui.Label("", word_wrap=True)
-
-                    with ui.CollapsableFrame("Target", height=0):
-                        with ui.VStack(spacing=4, height=0):
-                            with ui.HStack(height=26, spacing=4):
-                                ui.Button("Target = robot", clicked_fn=self.sync_to_robot)
-                                self.snap_combo = ui.ComboBox(0, *SNAP_MODES.keys())
-                                self.snap_combo.model.add_item_changed_fn(
-                                    lambda m, _: self.set_snap(list(SNAP_MODES)[m.get_item_value_model().as_int]))
-                            self.lbl_reach = ui.Label("")
-
-                    with ui.CollapsableFrame("Joints", height=0):
-                        with ui.VStack(spacing=3, height=0):
-                            self.sliders = []
-                            for i in range(7):
-                                with ui.HStack(height=22):
-                                    ui.Label(f"J{i + 1}", width=34)
-                                    s = ui.FloatSlider(min=math.degrees(self.q_lo[i]), max=math.degrees(self.q_hi[i]),
-                                                       format="%.1f deg")
-                                    s.model.add_value_changed_fn(lambda m, i=i: self._on_joint_slider(i, m))
-                                    self.sliders.append(s)
-                            with ui.HStack(height=22):
-                                ui.Label("Grip", width=34)
-                                self.grip_slider = ui.FloatSlider(min=0.0, max=80.0, format="%.0f mm")
-                                self.grip_slider.model.add_value_changed_fn(self._on_grip_slider)
-
-                    with ui.CollapsableFrame("Plan", height=0):
-                        with ui.VStack(spacing=4, height=0):
-                            with ui.HStack(height=28, spacing=6):
-                                self.plan_button = ui.Button("Plan", clicked_fn=self.plan)
-                                self.preview_button = ui.Button("Preview", clicked_fn=self.preview)
-                                self.loop_model = ui.SimpleBoolModel(False)
-                                with ui.HStack(width=70):
-                                    ui.CheckBox(self.loop_model, width=20)
-                                    ui.Label("Loop")
-                            self.lbl_plan = ui.Label("", word_wrap=True)
-
-                    with ui.CollapsableFrame("Robot", height=0):
-                        with ui.VStack(spacing=8, height=0):
-                            with ui.HStack(height=30, spacing=4):
-                                ui.Label("Mode", width=44)
-                                self.mode_buttons = {m: ui.Button(label, clicked_fn=lambda m=m: self.set_mode(m))
-                                                     for m, label in MODES.items()}
-                                self._mode_colors = {}
-                            with ui.HStack(height=30, spacing=6):
-                                self.follow_model = ui.SimpleBoolModel(False)
-                                self.follow_model.add_value_changed_fn(
-                                    lambda m: None if m.as_bool == self.follow_on else self.set_follow(m.as_bool))
-                                self.follow_button = ui.Button("", clicked_fn=lambda: self.set_follow(not self.follow_on))
-                                self.arm_button = ui.Button("", clicked_fn=self.toggle_arm)
-                            with ui.HStack(height=52):
-                                ui.Spacer()
-                                self.exec_button = ui.Button("EXECUTE", width=150, clicked_fn=self.execute)
-                                ui.Spacer(width=14)
-                                ui.Button("STOP", width=150, clicked_fn=self.stop,
-                                          style={"Button": {"background_color": 0xFF2020C8}, "Button.Label": {**big, "color": 0xFFFFFFFF}})
-                                ui.Spacer()
-
-        self._exec_style = {True: {"Button": {"background_color": 0xFF2E7D32}, "Button.Label": {**big, "color": 0xFFFFFFFF}},
-                            False: {"Button": {"background_color": 0xFF3A3A3A}, "Button.Label": {**big, "color": 0xFF7A7A7A}}}
-        self._buttons_enabled = None
-        self._bar_color = 0xFF3A9A3A
-        self._dock_countdown = 30  # dock once the viewport window is laid out
-
-    def _dock(self) -> None:
-        if self._dock_countdown <= 0:
-            return
-        self._dock_countdown -= 1
-        viewport = ui.Workspace.get_window("Viewport")
-        if self._dock_countdown == 0 and viewport is not None:
-            # a column right of the viewport instead of floating over it
-            self.window.dock_in(viewport, ui.DockPosition.RIGHT, 0.28)
-
-    def _on_joint_slider(self, i: int, model) -> None:
-        if self._suppress:
-            return
-        q = self.q_target.copy()
-        q[i] = math.radians(model.as_float)
-        self.set_joints(q)
-
-    def _on_grip_slider(self, model) -> None:
-        if not self._suppress:
-            self.set_gripper(model.as_float / 2000.0)
-
-    def _refresh(self, plan) -> None:
-        link, st = self.link, self.link.status or {}
-        now = time.monotonic()
-        # sliders follow the target (IK / sync) without feeding back
-        self._suppress = True
-        for s, v in zip(self.sliders, self.q_target):
-            if abs(s.model.as_float - math.degrees(v)) > 1e-3:
-                s.model.set_value(math.degrees(v))
-        if abs(self.grip_slider.model.as_float - self.finger_target * 2000) > 1e-3:
-            self.grip_slider.model.set_value(self.finger_target * 2000)
-        self._suppress = False
-
-        age = now - link.q_time if link.q_real is not None else None
-        state = link.state()
-        self.lbl_conn.text = (f"Commander: {state.upper()}" + ("  |  DRY RUN" if st.get("dry_run") and link.connected() else "")
-                              + (f"  |  {(link.mode() or '?').upper()}" if link.connected() else "")
-                              + "  |  robot joints: " + ("none" if age is None else f"{age * 1000:.0f} ms"))
-
-        # activity bar: executing / previewing show progress, planning sweeps, following shows the lag
-        if self.follow_on:
-            if state == "following" and link.q_real is not None:
-                lag = float(np.linalg.norm(self.model.tcp(self.q_target)[:3, 3] - self.model.tcp(link.q_real)[:3, 3]))
-                lag_q = float(np.max(np.abs(self.q_target - link.q_real)))
-                self._bar(min(1.0, lag / 0.2))
-                self.lbl_activity.text = ("Blocked" if st.get("follow_blocked") else "Following") + \
-                    f"  |  robot {lag * 1000:.0f} mm / {math.degrees(lag_q):.1f} deg behind"
-            else:
-                self._bar(0.0)
-                self.lbl_activity.text = "Live follow: arm to start"
-        elif self.exec_since is not None:
-            t = now - self.exec_since
-            if self.exec_duration > 0 and t <= self.exec_duration:
-                self._bar(t / self.exec_duration)
-                self.lbl_activity.text = f"Executing  {t:.1f} / {self.exec_duration:.1f} s"
-            else:
-                self._bar(sweep=now)
-                self.lbl_activity.text = "Executing gripper"
-        elif self.planning_since is not None:
-            self._bar(sweep=now)
-            self.lbl_activity.text = "Planning"
-        elif self.preview_start is not None and plan is not None:
-            dur = plan.points[-1].time_from_start.sec + plan.points[-1].time_from_start.nanosec * 1e-9
-            self._bar(min(1.0, (now - self.preview_start) / max(dur, 1e-3)))
-            self.lbl_activity.text = "Preview" + (" (loop)" if self.loop_model.as_bool else "")
-        else:
-            self._bar(0.0)
-            self.lbl_activity.text = ""
-
-        blocked = self.follow_on and state == "following" and st.get("follow_blocked")
-        if blocked:
-            self.lbl_info.text = f"Not followed: {blocked}"
-        else:
-            self.lbl_info.text = link.last_reply if now - link.reply_time < 6.0 else st.get("message", "")
-        bar_color = 0xFF3030C0 if blocked else 0xFF3A9A3A
-        if bar_color != self._bar_color:
-            self._bar_color = bar_color
-            self.bar.set_style({"background_color": bar_color})
-        ep, er = self.ik_error
-        self.lbl_reach.text = ("Reachable" if ep < 2e-3 and er < 2e-2
-                               else f"Unreachable: {ep * 1000:.0f} mm / {math.degrees(er):.0f} deg off")
-        last = st.get("last_plan") or {}
-        if self.follow_on:
-            self.lbl_plan.text = "Off during live follow"
-        elif plan is not None:
-            self.lbl_plan.text = f"OK  {last.get('duration', 0):.1f} s, TCP {last.get('max_tcp_speed', 0):.2f} m/s"
-        elif self.goal_id and last.get("id") == self.goal_id and not last.get("ok"):
-            self.lbl_plan.text = f"Rejected: {last.get('reason')}"
-        else:
-            self.lbl_plan.text = "No plan for this target"
-
-        mode, switching = link.mode(), st.get("mode_switching")
-        for m, button in self.mode_buttons.items():
-            color = 0xFF1E6AB0 if m == mode else 0xFF2A7AA0 if m == switching else 0xFF4A4A4A
-            if self._mode_colors.get(m) != color:
-                self._mode_colors[m] = color
-                button.set_style({"Button": {"background_color": color}})
-        armed = state in ("armed", "executing", "following")
-        self.arm_button.text = "Armed" if armed else "Disarmed"
-        self.arm_button.set_style({"Button": {"background_color": 0xFF1F8A3D if armed else 0xFF4A4A4A}})
-        self.follow_button.text = "Live follow ON" if self.follow_on else "Live follow OFF"
-        self.follow_button.set_style({"Button": {"background_color": 0xFFB06A1E if self.follow_on else 0xFF4A4A4A}})
-        enabled = not self.follow_on
-        if enabled != self._buttons_enabled:  # plan / preview / execute are off during live follow
-            self._buttons_enabled = enabled
-            for button in (self.plan_button, self.preview_button, self.exec_button):
-                button.enabled = enabled
-            dim = {} if enabled else {"Button.Label": {"color": 0xFF7A7A7A}}
-            self.plan_button.set_style(dim)
-            self.preview_button.set_style(dim)
-            self.exec_button.set_style(self._exec_style[enabled])
-
-    def _bar(self, fraction: float = 0.0, sweep: float | None = None) -> None:
-        if sweep is not None:  # indeterminate: a block moving back and forth
-            lead, width = 75.0 * (0.5 + 0.5 * math.sin(sweep * 4.0)), 25.0
-        else:
-            lead, width = 0.0, 100.0 * max(0.0, min(1.0, fraction))
-        self.bar_lead.width = ui.Percent(lead)
-        self.bar.width = ui.Percent(width)
 
     def shutdown(self) -> None:
         self.set_snap("Snap off")

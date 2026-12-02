@@ -26,10 +26,12 @@ more than follow_max_jump (IK flip, slider click) is refused. The robot brakes a
 disarms when targets stop arriving (follow_timeout), on Stop / disarm / follow off, on stale
 joint states, and when the robot deviates from the commanded motion (tracking_tolerance).
 
-Modes (~/mode/<name>, Trigger): which arm controller the controller manager runs.
+Robot modes (~/mode/<name>, Trigger): which arm controller the controller manager runs.
   idle       no arm controller: libfranka control stops and the robot holds its position
-  follow     fr3_arm_controller: the only mode in which this node can arm, plan-execute or follow
+  twin       fr3_arm_controller: the only mode in which this node can arm, plan-execute or follow
+             (~/mode/follow is an alias, the mode's earlier name)
   freedrive  gravity_compensation_example_controller: zero torque, the arm is moved by hand
+In a hand mode (hand_modes: freedrive) Stop also switches to idle, so the arm holds still.
 A switch disarms first (braking a live follow). Except into idle, it is refused while the robot
 moves faster than mode_still_velocity, so a controller never takes over a moving arm. The mode
 is read back from the controller manager, so a switch made elsewhere shows up too. Mode
@@ -44,6 +46,8 @@ Interfaces (namespace ~ = /twin_commander):
   ~/follow   std_srvs/SetBool              live follow mode on / off (disarms)
   ~/follow_goal sensor_msgs/JointState     in   live target, same fields as ~/goal
   ~/mode/<name> std_srvs/Trigger           switch mode (answers at once; the outcome is in ~/status)
+  ~/gripper/open, ~/gripper/close  std_srvs/Trigger  in any mode, unless a plan runs or live follow
+                                           drives the gripper (close = grasp with gripper_max_effort)
 """
 
 from __future__ import annotations
@@ -102,11 +106,15 @@ class Commander(Node):
         self.follow_brake_acc = p("follow_brake_acc", 2.0).value
         self.follow_check_step = p("follow_check_step", 0.04).value
         self.follow_gripper_deadband = p("follow_gripper_deadband", 0.002).value
-        modes = p("modes", ["idle", "follow", "freedrive"]).value
+        modes = p("modes", ["idle", "twin", "freedrive"]).value
         controllers = p("mode_controllers", ["", "fr3_arm_controller", "gravity_compensation_example_controller"]).value
         if len(modes) != len(controllers):
             raise ValueError("modes and mode_controllers must have the same length")
         self.mode_controllers = dict(zip(modes, controllers))   # "" = no arm controller
+        # the mode that runs controller_name, the only one in which this node moves the robot
+        self.twin_mode = next((m for m, c in self.mode_controllers.items() if c == self.controller_name), None)
+        self.hand_modes = list(p("hand_modes", ["freedrive"]).value)
+        self.mode_aliases = {"follow": self.twin_mode} if self.twin_mode and "follow" not in self.mode_controllers else {}
         self.mode_still_velocity = p("mode_still_velocity", 0.05).value
         self.mode_switch_timeout = p("mode_switch_timeout", 3.0).value
         defaults = Limits()
@@ -171,8 +179,11 @@ class Commander(Node):
         self.cm_client = self.create_client(ListControllers, f"{self.controller_manager}/list_controllers")
         self.switch_client = self.create_client(SwitchController, f"{self.controller_manager}/switch_controller")
         self.create_timer(1.0, self._poll_controller)
-        for mode in self.mode_controllers:
-            self.create_service(Trigger, f"~/mode/{mode}", lambda req, res, mode=mode: self._on_mode(mode, res))
+        for name, mode in [(m, m) for m in self.mode_controllers] + list(self.mode_aliases.items()):
+            self.create_service(Trigger, f"~/mode/{name}", lambda req, res, mode=mode: self._on_mode(mode, res))
+        self.gripper_standalone = False        # a gripper command from ~/gripper/* is running
+        self.create_service(Trigger, "~/gripper/open", lambda req, res: self._on_gripper(False, res))
+        self.create_service(Trigger, "~/gripper/close", lambda req, res: self._on_gripper(True, res))
 
         for topic in topics:
             self.create_subscription(JointState, topic, self._on_joints, 10)
@@ -308,7 +319,7 @@ class Commander(Node):
 
     def _wrong_mode(self) -> bool:
         """Known to be in another mode than follow (a dry run without a driver has no mode)."""
-        return self.mode is not None and self.mode != "follow" and time.monotonic() - self.controller_time < 3.0
+        return self.mode is not None and self.mode != self.twin_mode and time.monotonic() - self.controller_time < 3.0
 
     def _controller_active(self) -> bool:
         if self._wrong_mode() or self.mode_switching is not None:
@@ -319,7 +330,7 @@ class Commander(Node):
         if self.mode_switching is not None:
             return f"switching to {self.mode_switching} mode"
         if self._wrong_mode():
-            return f"the robot is in {self.mode} mode: switch to follow to move it from the twin"
+            return f"the robot is in {self.mode} mode: switch to {self.twin_mode} (Plan or Follow in the twin) to move it from the twin"
         if self.controller_state is None or time.monotonic() - self.controller_time > 3.0:
             return f"no answer from {self.controller_manager} (is franka_ros2 running?)"
         return (f"{self.controller_name} is {self.controller_state}, not active. Release the robot's stop button "
@@ -435,6 +446,29 @@ class Commander(Node):
         was = self.state
         self._cancel("stop requested")
         res.success, res.message = True, f"stopped ({was} -> disarmed)"
+        if self.mode in self.hand_modes:  # a stop in freedrive: the arm must hold still
+            ok, why = self._switch_mode("idle")
+            res.message += f"; {why}"
+        self._set_message(res.message)
+        return res
+
+    def _on_gripper(self, close: bool, res: Trigger.Response) -> Trigger.Response:
+        what = "close" if close else "open"
+        if self.state == "executing":
+            res.success, res.message = False, f"gripper {what}: a motion is executing"
+        elif self.state == "following":
+            res.success, res.message = False, f"gripper {what}: live follow drives the gripper (use the twin's grip slider)"
+        elif self.dry_run:
+            res.success, res.message = True, f"DRY RUN: would {what} the gripper"
+        elif self.gripper_goal is not None:
+            res.success, res.message = False, f"gripper {what}: the gripper is busy"
+        elif not self.gripper_client.server_is_ready():
+            res.success, res.message = False, f"gripper {what}: {self.gripper_action} not available"
+        else:
+            self.gripper_goal, self.gripper_standalone = True, True  # placeholder until accepted
+            self._send_gripper(0.0 if close else 0.04)
+            res.success, res.message = True, f"gripper: {what}"
+        self._set_message(res.message, warn=not res.success)
         return res
 
     # ------------------------------------------------------------------ execution
@@ -482,6 +516,18 @@ class Commander(Node):
 
     def _on_gripper_accepted(self, future) -> None:
         handle = future.result()
+        if self.gripper_standalone and self.gripper_goal is None:  # stopped meanwhile
+            self.gripper_standalone = False
+            if handle.accepted:
+                handle.cancel_goal_async()
+            return
+        if self.gripper_standalone:
+            if not handle.accepted:
+                self.gripper_goal, self.gripper_standalone = None, False
+                return self._set_message("gripper rejected the command", warn=True)
+            self.gripper_goal = handle
+            handle.get_result_async().add_done_callback(self._on_gripper_result)
+            return
         if self.state not in ("executing", "following"):  # stopped meanwhile
             if handle.accepted:
                 handle.cancel_goal_async()
@@ -495,6 +541,9 @@ class Commander(Node):
     def _on_gripper_result(self, future) -> None:
         self.gripper_goal = None
         r = future.result().result
+        if self.gripper_standalone:
+            self.gripper_standalone = False
+            return self._set_message(f"gripper at {2 * r.position * 1000:.0f} mm" + (" (holding an object)" if r.stalled else ""))
         if self.state == "following":
             return self._set_message(f"gripper at {2 * r.position * 1000:.0f} mm" + (" (holding an object)" if r.stalled else ""))
         if self.state != "executing":
@@ -710,6 +759,8 @@ class Commander(Node):
             "follow_sent": self.follow_sent,
             "mode": self.mode,
             "modes": list(self.mode_controllers),
+            "twin_mode": self.twin_mode,
+            "hand_modes": self.hand_modes,
             "mode_switching": self.mode_switching,
             "limits": {"max_joint_speed": self.limits.max_joint_speed, "max_tcp_speed": self.limits.max_tcp_speed},
         }
