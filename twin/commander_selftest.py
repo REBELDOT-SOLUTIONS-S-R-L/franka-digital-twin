@@ -98,6 +98,13 @@ class SelfTest:
         yield from self._wait(lambda: False, dur + 1.5)
         self._check(c.preview_start is not None and "loop" in c.panel.lbl_activity.text,
                     f"preview loops past its {dur:.1f} s duration ('{c.panel.lbl_activity.text}')")
+        if os.environ.get("TWIN_UI_SCREENSHOT_PLAN"):  # whole window with a plan (UI drawn only with --livestream)
+            from omni import renderer_capture
+
+            renderer_capture.acquire_renderer_capture_interface().capture_next_frame_swapchain(
+                os.path.abspath(os.environ["TWIN_UI_SCREENSHOT_PLAN"]))
+            for _ in range(5):
+                yield
         c.panel.loop_model.set_value(False)
         ok = yield from self._wait(lambda: c.preview_start is None, 30.0)
         self._check(ok and c.arm.hand_visible is False, "preview stops when Loop is cleared; target arm hand hidden again")
@@ -454,7 +461,7 @@ class SelfTest:
         c.panel.forces_model.set_value(False)
         yield
         yield
-        self._check(bound("fr3_link4") == [] and c.forces.shown == {"arrow": False, "disks": 0} and c.panel.lbl_peak.text == "Off",
+        self._check(bound("fr3_link4") == [] and c.forces.shown == {"arrow": False, "disks": 0} and not c.panel.lbl_peak.visible,
                     "Forces off: tint materials unbound (the arm's own look) and nothing drawn")
         send(ext=[0] * 7, load=[0] * 7, force=[0, 0, 0])
         c.select_mode("plan")

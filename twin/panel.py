@@ -15,13 +15,17 @@ GREEN, AMBER, RED, ORANGE = 0xFF2E7D32, 0xFF1E8FC8, 0xFF2020C8, 0xFF2080E0
 TEXT, TEXT_DIM, TEXT_WARN, TEXT_OK = 0xFFDDDDDD, 0xFF7A7A7A, 0xFF5A8CFF, 0xFF70D070
 
 TABS = {"monitor": "Monitor", "plan": "Plan", "follow": "Follow", "freedrive": "Freedrive", "haptic": "Haptic"}
-HELP = {
-    "monitor": "The robot holds its position; the twin mirrors it.",
-    "plan": "Drag the orange gripper (W move, E rotate) or use the sliders, then Plan, Preview and Execute.",
-    "follow": "Start following, then drag the orange gripper: the robot follows it. The orange arm only "
-              "appears while the robot lags behind, and turns red when a target is refused.",
-    "freedrive": "Move the arm by hand; the twin mirrors it. STOP makes the arm hold still (Monitor).",
-}
+LEGEND_L, LEGEND_R = 64, 64  # px left / right of the forces combo and legend (they line up)
+
+
+def check(model, text: str = "", width=None):
+    """Checkbox + label, vertically centred on each other; returns the label."""
+    with ui.HStack(spacing=6, **({"width": width} if width else {})):
+        with ui.VStack(width=16):
+            ui.Spacer()
+            ui.CheckBox(model, width=16, height=16)
+            ui.Spacer()
+        return ui.Label(text)
 
 
 from twin.forces import EXT_FULL, KINDS as FORCE_KINDS, PUSH_FULL, colormap  # noqa: E402
@@ -106,9 +110,7 @@ class Panel:
                             self.plan_button = ui.Button("Plan", clicked_fn=c.plan)
                             self.preview_button = ui.Button("Preview", clicked_fn=c.preview)
                             self.loop_model = ui.SimpleBoolModel(False)
-                            with ui.HStack(width=70):
-                                ui.CheckBox(self.loop_model, width=20)
-                                ui.Label("Loop")
+                            check(self.loop_model, "Loop", width=70)
                         self.lbl_plan = ui.Label("", word_wrap=True)
                         self.exec_button = ui.Button("Execute", height=44, clicked_fn=c.execute)
                         self.lbl_exec = ui.Label("", word_wrap=True, style={"color": TEXT_DIM})
@@ -147,9 +149,7 @@ class Panel:
                                 for shape in ("box", "cylinder", "sphere"):
                                     ui.Button(f"+ {shape.capitalize()}",
                                               clicked_fn=lambda s=shape: c.add_object(s, self.fixed_model.as_bool))
-                                with ui.HStack(width=110):
-                                    ui.CheckBox(self.fixed_model, width=20)
-                                    ui.Label("Fixed in place")
+                                check(self.fixed_model, "Fixed in place", width=115)
                             with ui.HStack(height=26, spacing=4):
                                 ui.Button("Delete selected", clicked_fn=c.delete_selected_objects)
                                 ui.Button("Delete all", clicked_fn=c.delete_all_objects)
@@ -158,40 +158,42 @@ class Panel:
                     # forces overlay (every mode; simulated contacts in Haptic)
                     with ui.CollapsableFrame("Forces", height=0):
                         with ui.VStack(spacing=4, height=0):
-                            with ui.HStack(height=24, spacing=6):
+                            # combo, legend and push-back slider share one column (LEGEND_L .. -LEGEND_R)
+                            small = {"color": TEXT_DIM, "font_size": 13}
+                            with ui.HStack(height=24):
                                 self.forces_model = ui.SimpleBoolModel(False)
                                 self.forces_model.add_value_changed_fn(lambda m: setattr(c.forces, "enabled", m.as_bool))
-                                ui.CheckBox(self.forces_model, width=20)
-                                ui.Label("Show", width=40)
+                                check(self.forces_model, "Show", width=LEGEND_L)
                                 self.forces_combo = ui.ComboBox(0, *FORCE_KINDS)
                                 self.forces_combo.model.add_item_changed_fn(
                                     lambda m, _: setattr(c.forces, "kind", FORCE_KINDS[m.get_item_value_model().as_int]))
-                            with ui.HStack(height=14, spacing=0):  # legend: the colour scale
-                                self.lbl_legend_lo = ui.Label("0", width=34, style={"color": TEXT_DIM, "font_size": 13})
+                                ui.Spacer(width=LEGEND_R)
+                            with ui.HStack(height=14):  # legend: the colour scale
+                                self.lbl_legend_lo = ui.Label("0", width=LEGEND_L - 6, alignment=ui.Alignment.RIGHT_CENTER, style=small)
+                                ui.Spacer(width=6)
                                 for k in range(16):
                                     r, g, b = colormap(k / 15.0)
                                     ui.Rectangle(style={"background_color": 0xFF000000 | int(b * 255) << 16 | int(g * 255) << 8 | int(r * 255)})
-                                self.lbl_legend_hi = ui.Label("", width=70, alignment=ui.Alignment.RIGHT_CENTER,
-                                                              style={"color": TEXT_DIM, "font_size": 13})
+                                ui.Spacer(width=6)
+                                self.lbl_legend_hi = ui.Label("", width=LEGEND_R - 6, style=small)
                             # Haptic + Sim contacts: the robot's push-back on the same colour scale, under the legend
-                            self.sec_push = ui.HStack(height=12, spacing=0)
+                            self.sec_push = ui.HStack(height=12)
                             with self.sec_push:
-                                ui.Spacer(width=34)
+                                ui.Spacer(width=LEGEND_L)
                                 with ui.ZStack():
                                     ui.Rectangle(style={"background_color": DARK})
                                     with ui.HStack():
                                         self.push_bar = ui.Rectangle(width=ui.Percent(0), style={"background_color": 0xFFF06626})
                                         ui.Spacer()
-                                self.lbl_push_hi = ui.Label(f"{PUSH_FULL:.0f} N*m", width=70, alignment=ui.Alignment.RIGHT_CENTER,
-                                                            style={"color": TEXT_DIM, "font_size": 13})
+                                ui.Spacer(width=6)
+                                self.lbl_push_hi = ui.Label(f"{PUSH_FULL:.0f} N*m", width=LEGEND_R - 6, style=small)
                             self.lbl_peak = ui.Label("")
-                            self.sec_contacts = ui.HStack(height=24, spacing=6)
+                            self.sec_contacts = ui.HStack(height=24)
                             with self.sec_contacts:
                                 self.contacts_model = ui.SimpleBoolModel(True)
                                 self.contacts_model.add_value_changed_fn(
                                     lambda m: setattr(c.forces, "contacts_enabled", m.as_bool))
-                                ui.CheckBox(self.contacts_model, width=20)
-                                self.lbl_contacts = ui.Label("Sim contacts")
+                                self.lbl_contacts = check(self.contacts_model, "Sim contacts")
 
                     # message log, newest first
                     with ui.CollapsableFrame("Messages", height=0):
@@ -274,7 +276,7 @@ class Panel:
             color = (BLUE if actual in (None, mode) else BLUE_DIM) if m == mode else GREY
             self._style(b, f"tab-{m}", {"Button": {"background_color": color}})
             b.enabled = connected
-        self.lbl_help.text = HELP.get(mode, "") + ("" if actual in (None, mode) else "  (switching...)")
+        self.lbl_help.text = "" if actual in (None, mode) else "Switching..."
         self.lbl_help.visible = bool(self.lbl_help.text)
 
         # which sections this mode shows
@@ -336,11 +338,12 @@ class Panel:
             self.lbl_activity.text = ""
 
         if plan is not None:
-            self.lbl_plan.text = f"Plan OK: {last.get('duration', 0):.1f} s, TCP up to {last.get('max_tcp_speed', 0):.2f} m/s"
+            self.lbl_plan.text = ""
         elif c.goal_id and last.get("id") == c.goal_id and not last.get("ok"):
             self.lbl_plan.text = f"Plan rejected: {last.get('reason')}"
         else:
             self.lbl_plan.text = "No plan for this target"
+        self.lbl_plan.visible = bool(self.lbl_plan.text)
         self.preview_button.enabled = plan is not None
 
         why = c.execute_reason()
@@ -354,12 +357,12 @@ class Panel:
         elif confirming:
             self.exec_button.text = f"Click again to run {dur:.1f} s"
             style = {"Button": {"background_color": AMBER}, "Button.Label": {"font_size": 20, "color": 0xFFFFFFFF}}
-            self.lbl_exec.text = "The commander checks the plan again before moving."
+            self.lbl_exec.text = ""
         else:
             self.exec_button.text = f"Execute ({dur:.1f} s)"
             style = {"Button": {"background_color": GREEN}, "Button.Label": {"font_size": 20, "color": 0xFFFFFFFF}}
-            self.lbl_exec.text = ("Simulation only: shows what would be sent." if st.get("dry_run")
-                                  else "Click twice to run it on the robot.")
+            self.lbl_exec.text = ""
+        self.lbl_exec.visible = bool(self.lbl_exec.text)
         self._style(self.exec_button, "exec", style)
 
     def _refresh_follow(self, st, state) -> None:
@@ -383,9 +386,8 @@ class Panel:
             self.lbl_follow.text = f"Not followed: {blocked}"
             self._style(self.lbl_follow, "lbl-follow", {"color": TEXT_WARN})
         else:
-            self.lbl_follow.text = ("Simulation only: motions are computed, not sent." if st.get("dry_run") and following
-                                    else "" if following else "Start following puts the target on the robot first.")
-            self._style(self.lbl_follow, "lbl-follow", {"color": TEXT_DIM})
+            self.lbl_follow.text = ""
+        self.lbl_follow.visible = bool(self.lbl_follow.text)
 
     def _refresh_haptic(self) -> None:
         from twin.haptic import K_BASE, MAX_ERROR, MAX_TORQUE
@@ -429,7 +431,8 @@ class Panel:
     def _refresh_forces(self, mode: str) -> None:
         f = self.c.forces
         self.lbl_legend_hi.text = f"{EXT_FULL[0]:.0f} N*m" if f.kind == FORCE_KINDS[0] else "100 %"
-        self.lbl_peak.text = f.peak_text if f.enabled else "Off"
+        self.lbl_peak.text = f.peak_text if f.enabled else ""
+        self.lbl_peak.visible = bool(self.lbl_peak.text)
         self.sec_contacts.visible = mode == "haptic"
         self.lbl_contacts.text = f.contact_text or "Sim contacts"
         self.sec_push.visible = mode == "haptic" and f.enabled and f.contacts_enabled
