@@ -311,6 +311,7 @@ class TwinCommander:
     LAG_SHOW = (0.03, 0.01)     # rad / m: in Follow the target arm shows once the robot lags this much
 
     def __init__(self, stage, cfg: dict, usd_path: str, world_T_base: np.ndarray, urdf_path: str, q_init: np.ndarray):
+        from twin.forces import ForceOverlay
         from twin.haptic import HapticLink
         from twin.panel import Panel
         from twin.scene_objects import SceneObjects
@@ -338,6 +339,7 @@ class TwinCommander:
         self.path.CreateWidthsAttr(Vt.FloatArray([0.006]))
         self.link = CommanderLink(c["namespace"], c["state_topics"])
         self.haptic = HapticLink(self.link.node)
+        self.forces = ForceOverlay(stage, self.link.node, cfg["robot"]["prim_path"], world_T_base, self.model)
         self.sim_joints = None           # set by twin_sim: () -> simulated arm joints (7)
         self.sim_targets = None          # set by twin_sim: () -> their drive targets (the mirrored real arm)
         self.sim_state = lambda: "playing"  # set by twin_sim: "playing" | "paused" | "stopped"
@@ -569,6 +571,8 @@ class TwinCommander:
             self.q_target, self.ik_error = q, (ep, er)
         self._update_follow()
         self._update_haptic()
+        self.forces.update(self.link.q_real if time.monotonic() - self.link.q_time < 0.5 else None,
+                           self.ui_mode == "haptic")
         plan = self._accepted_plan() if self.ui_mode == "plan" else None
         if self.planning_since is not None:
             last = (self.link.status or {}).get("last_plan") or {}

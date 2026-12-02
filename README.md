@@ -128,6 +128,17 @@ The *FR3 Twin* panel is docked right of the viewport. Its parts, top to bottom:
     Colliders Preset*. The twin now loads Isaac Sim's physics UI (`omni.physx.bundle`) whenever a window or stream is shown.
     Objects made this way are not saved by *Save layout*.
   - The commander's own checks (Plan, Follow) still only know the table, not these objects.
+- **Forces** (every mode): *Show* turns a heatmap on the mirrored arm on or off, and the menu picks what it shows:
+  - **External force:** each link *i* is coloured by joint *i*'s estimated external torque (blue = 0, yellow,
+    red = 15 N·m on joints 1–4, 5 / 5 / 3 on the wrist), and the gripper by the external force there. An arrow from
+    the gripper shows that force (1 cm per N). Franka measures torque per joint, not where a push lands, so a push
+    on link 5 colours joints 1–5: the colours tell how much each joint feels, not the exact spot.
+  - **Joint load:** each link *i* is coloured by |measured torque of joint *i*| / its limit (87 / 12 N·m), red = 100 %.
+  - **Sim contacts** (Haptic only, its own checkbox): a spot at every point where the simulated arm touches a scene
+    object, sized and coloured by the simulated contact force (red = 200 N), with a short line along the contact
+    normal. The sim arm's drives push hard, so these forces are the simulation's, not the real arm's.
+  - The legend shows the colour scale. The line under it shows the peak joint and the gripper force (or the load %).
+  - The data comes from `franka_robot_state_broadcaster` (convenience topics at 50 Hz in `fr3_twin_bringup`).
 - **Message log:** the last six messages, newest first, with refusals highlighted.
 
 ## Haptic mode: feel the twin's objects
@@ -359,6 +370,12 @@ Simulation choices (in `config/twin.yaml`):
     - it builds against `franka_ros2_ws` and activates as robot mode `haptic`;
     - a 0.05 rad error gives 4 N·m at 100 % and 8 N·m at 200 %;
     - the spring ramps in, fades to 0 when the error stops, and stays off over `max_error`.
+  - Forces overlay, against `mock_robot` (standing in for `franka_robot_state_broadcaster`):
+    - external torque 8 N·m on J4 tints link 4, the others stay blue, and a 20 N push draws the gripper arrow;
+    - joint load shows the peak joint (J2 34 % for 30 of 87 N·m);
+    - in Haptic, the box gives contact spots;
+    - turning it off restores the arm's own materials.
+    - Screenshot: `logs/forces_panel.png`.
   - The torque law has unit tests (`colcon test --packages-select fr3_haptic_controller`).
   - Not yet run against the real robot.
 - Cameras (`fr3_cameras` on rebelfranka, 2026-11-26): wrist JPEG 30 Hz (~200 kB), RealSense color and aligned
@@ -379,6 +396,7 @@ scripts/build_robot_usd.py   URDF -> assets/fr3/fr3.usd (+ configuration/), driv
 twin/                        config loader, ROS environment helper
 twin/commander_ui.py         target arm, target marker, commander link, panel modes and actions (rclpy)
 twin/panel.py                the "FR3 Twin" panel's widgets (header, mode tabs, per-mode controls, scene objects, message log)
+twin/forces.py               Forces overlay: per-link heatmap (external force / joint load), gripper arrow, sim contact spots
 twin/haptic.py               Haptic tab's link to fr3_haptic_controller (sim arm - real arm error, stiffness, status)
 twin/scene_objects.py        boxes / cylinders / spheres with colliders under /World/objects; layout in config/objects.yaml
 twin/commander_selftest.py   scripted panel run (TWIN_COMMANDER_SELFTEST=1); with dry_run:=false use mock_robot only

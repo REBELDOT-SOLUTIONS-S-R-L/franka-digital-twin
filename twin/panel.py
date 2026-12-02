@@ -24,6 +24,9 @@ HELP = {
 }
 
 
+from twin.forces import CONTACT_FULL, EXT_FULL, KINDS as FORCE_KINDS, colormap  # noqa: E402
+
+
 class Panel:
     def __init__(self, commander):
         self.c = commander
@@ -152,6 +155,33 @@ class Panel:
                                 ui.Button("Delete all", clicked_fn=c.delete_all_objects)
                                 ui.Button("Save layout", clicked_fn=c.save_objects)
 
+                    # forces overlay (every mode; simulated contacts in Haptic)
+                    with ui.CollapsableFrame("Forces", height=0):
+                        with ui.VStack(spacing=4, height=0):
+                            with ui.HStack(height=24, spacing=6):
+                                self.forces_model = ui.SimpleBoolModel(False)
+                                self.forces_model.add_value_changed_fn(lambda m: setattr(c.forces, "enabled", m.as_bool))
+                                ui.CheckBox(self.forces_model, width=20)
+                                ui.Label("Show", width=40)
+                                self.forces_combo = ui.ComboBox(0, *FORCE_KINDS)
+                                self.forces_combo.model.add_item_changed_fn(
+                                    lambda m, _: setattr(c.forces, "kind", FORCE_KINDS[m.get_item_value_model().as_int]))
+                            with ui.HStack(height=14, spacing=0):  # legend: the colour scale
+                                self.lbl_legend_lo = ui.Label("0", width=34, style={"color": TEXT_DIM, "font_size": 13})
+                                for k in range(16):
+                                    r, g, b = colormap(k / 15.0)
+                                    ui.Rectangle(style={"background_color": 0xFF000000 | int(b * 255) << 16 | int(g * 255) << 8 | int(r * 255)})
+                                self.lbl_legend_hi = ui.Label("", width=70, alignment=ui.Alignment.RIGHT_CENTER,
+                                                              style={"color": TEXT_DIM, "font_size": 13})
+                            self.lbl_peak = ui.Label("")
+                            self.sec_contacts = ui.HStack(height=24, spacing=6)
+                            with self.sec_contacts:
+                                self.contacts_model = ui.SimpleBoolModel(True)
+                                self.contacts_model.add_value_changed_fn(
+                                    lambda m: setattr(c.forces, "contacts_enabled", m.as_bool))
+                                ui.CheckBox(self.contacts_model, width=20)
+                                self.lbl_contacts = ui.Label("Sim contacts")
+
                     # message log, newest first
                     with ui.CollapsableFrame("Messages", height=0):
                         with ui.VStack(spacing=2, height=0):
@@ -264,6 +294,8 @@ class Panel:
         else:
             self._bar(0.0)
             self.lbl_activity.text = ""
+
+        self._refresh_forces(mode)
 
         for label, entry in zip(self.log_labels, list(reversed(link.log)) + [None] * 6):
             label.text = "" if entry is None else f"{entry[0]}  {entry[1]}"
@@ -382,3 +414,10 @@ class Panel:
         self.lbl_spring.text = warn
         self.lbl_spring.visible = bool(warn)
         self.lbl_contact.visible = bool(self.lbl_contact.text)
+
+    def _refresh_forces(self, mode: str) -> None:
+        f = self.c.forces
+        self.lbl_legend_hi.text = f"{EXT_FULL[0]:.0f} N*m" if f.kind == FORCE_KINDS[0] else "100 %"
+        self.lbl_peak.text = f.peak_text if f.enabled else "Off"
+        self.sec_contacts.visible = mode == "haptic"
+        self.lbl_contacts.text = (f.contact_text or "Sim contacts") + f"  (red = {CONTACT_FULL:.0f} N)"

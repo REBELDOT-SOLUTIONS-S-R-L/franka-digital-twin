@@ -152,6 +152,12 @@ for prim in Usd.PrimRange(stage.GetPrimAtPath(robot_path)):
     if r["disable_gravity"] and prim.HasAPI(UsdPhysics.RigidBodyAPI):
         PhysxSchema.PhysxRigidBodyAPI.Apply(prim).CreateDisableGravityAttr().Set(True)
 
+# The Forces overlay tints each link with a material bound on the link prim. The renderer ignores
+# bindings above an instance, so the visual meshes are de-instanced (collisions stay instanced).
+for prim in list(Usd.PrimRange(stage.GetPrimAtPath(robot_path))):
+    if prim.IsInstanceable() and prim.GetName() == "visuals":
+        prim.SetInstanceable(False)
+
 # The arm collides with scene objects (haptic mode), not with the table: the real table already
 # stops the real arm, and a sim contact there would only make the mirror diverge.
 table_parts = [p.GetPath() for p in Usd.PrimRange(stage.GetPrimAtPath("/World/table")) if p.HasAPI(UsdPhysics.CollisionAPI)]
@@ -160,6 +166,8 @@ for prim in Usd.PrimRange(stage.GetPrimAtPath(robot_path)):
         rel = UsdPhysics.FilteredPairsAPI.Apply(prim).CreateFilteredPairsRel()
         for part in table_parts:
             rel.AddTarget(part)
+        # contact reports for the Forces overlay (simulated contacts in Haptic)
+        PhysxSchema.PhysxContactReportAPI.Apply(prim).CreateThresholdAttr().Set(0.0)
 
 # OmniGraph nodes need the prim carrying ArticulationRootAPI (the URDF importer puts
 # it on the fixed root joint, /World/fr3/root_joint), not the robot's top Xform.
@@ -293,6 +301,7 @@ def sim_targets():
 
 if commander is not None:
     commander.sim_joints, commander.sim_targets = sim_joints, sim_targets
+    commander.forces.physics_dt = world.get_physics_dt()
     commander.sim_state = lambda: "playing" if world.is_playing() else ("paused" if world.is_stopped() is False else "stopped")
 
 from isaacsim.core.utils.viewports import set_camera_view  # noqa: E402

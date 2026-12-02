@@ -284,6 +284,11 @@ class SelfTest:
                     and c.panel.lbl_activity.text.startswith("Torque") and not c.panel.lbl_help.visible,
                     f"Haptic: robot mode haptic, the controller receives the error ({st.get('max_error', 0):.3f} rad, "
                     f"torque {st.get('max_tau', 0):.1f} N*m), bar '{c.panel.lbl_activity.text}', '{c.panel.lbl_contact.text}'")
+        c.panel.forces_model.set_value(True)  # Forces overlay: the simulated contacts in Haptic
+        ok = yield from self._wait(lambda: len(c.forces.contacts) > 0 and c.forces.drawn["points"] > 0, 3.0)
+        yield
+        self._check(ok and c.panel.sec_contacts.visible and c.panel.lbl_contacts.text.startswith("Sim contacts:"),
+                    f"Forces in Haptic: contact spots where the box blocks the arm ({c.panel.lbl_contacts.text})")
         if os.environ.get("TWIN_UI_SCREENSHOT_HAPTIC"):  # whole window in contact (UI drawn only with --livestream)
             yield from self._wait(lambda: False, 0.8)
             import omni.renderer_capture
@@ -292,6 +297,7 @@ class SelfTest:
                 os.path.abspath(os.environ["TWIN_UI_SCREENSHOT_HAPTIC"]))
             for _ in range(5):  # the capture happens on a later frame
                 yield
+        c.panel.forces_model.set_value(False)
         c.panel.stiff_slider.model.set_value(200.0)
         ok = yield from self._wait(lambda: abs((c.haptic.status or {}).get("scale", 0) - 2.0) < 1e-6, 3.0)
         yield
@@ -362,6 +368,69 @@ class SelfTest:
         if not c.settings.get("/app/window/hideUi") and os.environ.get("TWIN_EXPECT_PHYSICS_UI"):
             enabled = omni.kit.app.get_app().get_extension_manager().is_extension_enabled("omni.physx.ui")
             self._check(enabled, "physics authoring UI (omni.physx.ui: Add > Physics menus) is enabled")
+        # Forces overlay (every mode): external force -> one joint lit + gripper arrow; joint load; off.
+        from geometry_msgs.msg import WrenchStamped
+        from pxr import UsdShade
+        from sensor_msgs.msg import JointState
+
+        from twin.forces import KINDS, colormap
+
+        node = link.node
+        pub_ext = node.create_publisher(JointState, "/mock_fr3/external_joint_torques", 1)
+        pub_load = node.create_publisher(JointState, "/mock_fr3/measured_efforts", 1)
+        pub_wrench = node.create_publisher(WrenchStamped, "/mock_fr3/external_wrench", 1)
+        def send(ext=None, load=None, force=None):
+            if ext is not None:
+                pub_ext.publish(JointState(effort=[float(v) for v in ext]))
+            if load is not None:
+                pub_load.publish(JointState(effort=[float(v) for v in load]))
+            if force is not None:
+                w = WrenchStamped()
+                w.wrench.force.x, w.wrench.force.y, w.wrench.force.z = map(float, force)
+                pub_wrench.publish(w)
+        bound = lambda link_name: [str(t) for t in UsdShade.MaterialBindingAPI(c.stage.GetPrimAtPath(f"/World/fr3/{link_name}")).GetDirectBindingRel().GetTargets()]  # noqa: E731
+        c.select_mode("monitor")  # any mode; Monitor shows the mirrored arm without the target arm over it
+        yield from self._wait(lambda: link.mode() == "idle", 8.0)
+        c.panel.forces_combo.model.get_item_value_model().set_value(0)
+        c.panel.forces_model.set_value(True)
+        for _ in range(40):  # publishers need discovery: repeat until the mock has the values
+            send(ext=[0, 0, 0, 8.0, 0, 0, 0], force=[0, 0, -20.0])
+            yield
+            if "J4 8.0" in c.forces.peak_text:
+                break
+        yield from self._wait(lambda: c.forces.drawn["lines"] == 3, 2.0)
+        expected = colormap((8.0 - 0.5) / (15.0 - 0.5))
+        col4, col1 = c.forces.colors.get("fr3_link4"), c.forces.colors.get("fr3_link1")
+        self._check(c.forces.kind == KINDS[0] and "J4 8.0" in c.forces.peak_text and bound("fr3_link4") == ["/World/Looks/forces/fr3_link4"]
+                    and col4 is not None and max(abs(a - b) for a, b in zip(col4, expected)) < 0.02 and col1 == colormap(0.0)
+                    and c.forces.drawn["lines"] == 3,
+                    f"External force: link 4 tinted for 8 N*m on J4, others at 0, gripper arrow drawn ({c.panel.lbl_peak.text})")
+        if os.environ.get("TWIN_UI_SCREENSHOT_FORCES"):
+            yield from self._wait(lambda: False, 0.8)
+            import omni.renderer_capture
+
+            omni.renderer_capture.acquire_renderer_capture_interface().capture_next_frame_swapchain(
+                os.path.abspath(os.environ["TWIN_UI_SCREENSHOT_FORCES"]))
+            for _ in range(5):
+                yield
+        c.panel.forces_combo.model.get_item_value_model().set_value(1)
+        for _ in range(40):
+            send(load=[0, -30.0, 0, 20.0, 0, 1.0, 0])
+            yield
+            if "J2 34 %" in c.forces.peak_text:
+                break
+        yield
+        self._check(c.forces.kind == KINDS[1] and "J2 34 %" in c.forces.peak_text and c.forces.drawn["lines"] == 0
+                    and c.panel.lbl_legend_hi.text == "100 %",
+                    f"Joint load: peak joint and percentage, no arrow ({c.panel.lbl_peak.text})")
+        c.panel.forces_model.set_value(False)
+        yield
+        yield
+        self._check(bound("fr3_link4") == [] and c.forces.drawn == {"lines": 0, "points": 0} and c.panel.lbl_peak.text == "Off",
+                    "Forces off: tint materials unbound (the arm's own look) and nothing drawn")
+        send(ext=[0] * 7, load=[0] * 7, force=[0, 0, 0])
+        c.select_mode("plan")
+        yield from self._wait(lambda: link.mode() == link.twin_mode(), 8.0)
         # Picture: an offset, planned target next to the mirrored arm.
         c.sync_to_robot()
         c.move_marker_by([0.05, 0.30, -0.10])

@@ -76,3 +76,10 @@
       stale_timeout: 0.25     # s without the twin's error -> no spring (Wi-Fi hiccups are ~0.1 s)
       ramp_time: 0.5          # s for the spring to come in
       max_scale: 4.0
+
+/**:
+  franka_robot_state_broadcaster:
+    ros__parameters:
+      # The twin's Forces overlay reads the convenience topics (external torques, wrench, measured
+      # torques) over Wi-Fi in Python: 50 Hz instead of the 1 kHz default.
+      convenience_publish_rate: 50

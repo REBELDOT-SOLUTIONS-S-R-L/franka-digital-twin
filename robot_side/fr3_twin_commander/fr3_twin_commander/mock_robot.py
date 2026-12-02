@@ -9,6 +9,9 @@ chain can be exercised without hardware:
                                                              gravity_compensation_example_controller "inactive")
   /controller_manager/switch_controller                     (STRICT: refuses unknown / not-active-to-stop names)
   /franka_gripper/gripper_action                            (control_msgs/GripperCommand)
+  /franka_robot_state_broadcaster/{external_joint_torques, measured_joint_states, external_wrench_in_base_frame}
+                                                            (values set by tests on /mock_fr3/...)
+  /fr3_haptic_controller/status                             (from the twin's /fr3_haptic_controller/error)
 Trajectories are followed by interpolating their points; the gripper moves at 50 mm/s. Like
 ros2_controllers' JTC (jazzy), a topic trajectory replaces the current one, is blended in from
 the current position, and is refused if it is empty or its last point has nonzero velocity.
@@ -35,6 +38,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from geometry_msgs.msg import WrenchStamped
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64, Float64MultiArray
 from trajectory_msgs.msg import JointTrajectory
@@ -79,6 +83,20 @@ class MockRobot(Node):
                                             durability=DurabilityPolicy.TRANSIENT_LOCAL), callback_group=group)
         self.haptic_pub = self.create_publisher(Float64MultiArray, "/fr3_haptic_controller/status", 1)
         self.create_timer(0.05, self._publish_haptic, callback_group=group)
+        # franka_robot_state_broadcaster stand-in (Forces overlay): values set through /mock_fr3/... (tests)
+        self.ext_torques, self.measured_efforts, self.ext_force = np.zeros(7), np.zeros(7), np.zeros(3)
+        self.create_subscription(JointState, "/mock_fr3/external_joint_torques",
+                                 lambda m: setattr(self, "ext_torques", np.array(m.effort[:7])), 1, callback_group=group)
+        self.create_subscription(JointState, "/mock_fr3/measured_efforts",
+                                 lambda m: setattr(self, "measured_efforts", np.array(m.effort[:7])), 1, callback_group=group)
+        self.create_subscription(WrenchStamped, "/mock_fr3/external_wrench",
+                                 lambda m: setattr(self, "ext_force", np.array([m.wrench.force.x, m.wrench.force.y, m.wrench.force.z])),
+                                 1, callback_group=group)
+        b = "/franka_robot_state_broadcaster"
+        self.ext_pub = self.create_publisher(JointState, f"{b}/external_joint_torques", 1)
+        self.measured_pub = self.create_publisher(JointState, f"{b}/measured_joint_states", 1)
+        self.wrench_pub = self.create_publisher(WrenchStamped, f"{b}/external_wrench_in_base_frame", 1)
+        self.create_timer(1.0 / 30.0, self._publish_state, callback_group=group)
         self.get_logger().warning("MOCK FR3 running: these joint states are SIMULATED.")
 
     def _now(self) -> float:
@@ -99,6 +117,19 @@ class MockRobot(Node):
         gain = self.haptic_scale if fresh and not guard else 0.0
         tau = min(20.0, gain * 100.0 * max(0.0, e - 0.01))
         self.haptic_pub.publish(Float64MultiArray(data=[gain, self.haptic_scale, float(fresh), e, tau, float(guard)]))
+
+    def _publish_state(self):
+        stamp = self.get_clock().now().to_msg()
+        with self.lock:
+            q = self.q.tolist()
+        for pub, effort in ((self.ext_pub, self.ext_torques), (self.measured_pub, self.measured_efforts)):
+            msg = JointState(name=list(ARM_JOINTS), position=q, velocity=[0.0] * 7, effort=[float(v) for v in effort])
+            msg.header.stamp = stamp
+            pub.publish(msg)
+        w = WrenchStamped()
+        w.header.stamp, w.header.frame_id = stamp, "fr3_link0"
+        w.wrench.force.x, w.wrench.force.y, w.wrench.force.z = map(float, self.ext_force)
+        self.wrench_pub.publish(w)
 
     @property
     def controller_state(self) -> str:
