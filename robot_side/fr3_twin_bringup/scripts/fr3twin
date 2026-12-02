@@ -11,9 +11,12 @@
 # runs `ros2 launch fr3_twin_bringup twin.launch.py`. It runs in the foreground (Ctrl+C stops
 # it) unless --bg is given; then it runs as the systemd user unit "fr3twin" and survives logout.
 # The commander starts in DRY RUN (it cannot send motions) unless --live is given.
+# The robot's FCI address is FR3_IP, from the environment or ~/.config/fr3twin/env (deploy.sh writes it).
 set -uo pipefail
 
-FCI_IP="${FR3_IP:-<fci-ip>}"
+ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/fr3twin/env"
+[[ -z "${FR3_IP:-}" && -f "$ENV_FILE" ]] && source "$ENV_FILE"
+FCI_IP="${FR3_IP:-}"
 FRANKA_WS="${FRANKA_ROS2_WS:-$HOME/workspace/franka_ros2_ws}"
 TWIN_WS="${FR3_TWIN_WS:-$HOME/fr3_ws}"
 UNIT=fr3twin
@@ -47,6 +50,7 @@ stack_running() { unit_active || [[ -n "$(launch_pids)" ]]; }
 
 # "pid name" of local processes with a TCP connection to the robot other than Desk (443): FCI clients
 fci_holders() {
+    [[ -n "$FCI_IP" ]] || return 0
     ss -Htnp state established dst "$FCI_IP" 2>/dev/null | grep -v ":443 " \
         | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u | while read -r pid; do
             echo "$pid $(ps -o args= -p "$pid" | cut -c1-110)"
@@ -54,6 +58,8 @@ fci_holders() {
 }
 
 proc_list() { pgrep -af "$1" | cut -c1-120 || true; }
+
+need_ip() { [[ -n "$FCI_IP" ]] || die "robot address unknown: set FR3_IP=<FCI address> in $ENV_FILE"; }
 
 describe_holders() {
     local holders="$1"
@@ -89,6 +95,7 @@ preflight() {
         ok "fake hardware: the robot is not contacted"
         return $failed
     fi
+    need_ip
     if ! ping -c1 -W1 "$FCI_IP" >/dev/null 2>&1; then
         err "the robot ($FCI_IP) does not answer: is the Control on and its cable plugged into this PC?"
         return 1
@@ -203,7 +210,9 @@ cmd_status() {
     else
         echo "stack:       not running"
     fi
-    if ping -c1 -W1 "$FCI_IP" >/dev/null 2>&1; then
+    if [[ -z "$FCI_IP" ]]; then
+        echo "robot:       ${RED}address unknown${RST} (FR3_IP in $ENV_FILE)"
+    elif ping -c1 -W1 "$FCI_IP" >/dev/null 2>&1; then
         echo "robot:       reachable at $FCI_IP"
     else
         echo "robot:       ${RED}not reachable${RST} at $FCI_IP"

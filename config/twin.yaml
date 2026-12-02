@@ -54,7 +54,7 @@ physics:
   rendering_dt: 0.016666667
 
 ros2:
-  # Must match the robot computer `rebelfranka` (<robot-pc>): ROS 2 Jazzy defaults,
+  # Must match the robot computer `rebelfranka`: ROS 2 Jazzy defaults,
   # i.e. FastDDS on domain 0, discovering peers across the lab subnet.
   distro: jazzy
   domain_id: 0

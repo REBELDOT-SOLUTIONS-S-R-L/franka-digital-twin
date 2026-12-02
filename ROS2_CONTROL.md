@@ -14,9 +14,9 @@ and `rebelfranka:~/fr3_ws/src/fr3_state_publisher`.
 ## 1. Overview
 
 ```
-                 rebelfranka (<robot-pc>, ROS 2 Jazzy, FastDDS, domain 0)
+                 rebelfranka (ROS 2 Jazzy, FastDDS, domain 0)
  ┌──────────────────────────────────────────────────────────────────────────┐
- │  FCI (<fci-ip>) — ONE client at a time, so EITHER (A) OR (B) runs:     │
+ │  FCI — ONE client at a time, so EITHER (A) OR (B) runs:                  │
  │                                                                          │
  │  (A) fr3_state_publisher (read-only)   ──► /tracking/joint_states        │
  │                                                                          │
@@ -49,7 +49,7 @@ and `rebelfranka:~/fr3_ws/src/fr3_state_publisher`.
 | `RMW_IMPLEMENTATION` | `rmw_fastrtps_cpp` | rebelfranka runs FastDDS only (no Cyclone installed there) |
 | `ROS_DOMAIN_ID` | `0` (or unset) | rebelfranka uses the default domain |
 | `ROS_AUTOMATIC_DISCOVERY_RANGE` | `SUBNET` | Jazzy default. On Humble the equivalent is `ROS_LOCALHOST_ONLY=0` |
-| Network | same LAN, <lab-subnet> | Multicast discovery does **not** cross Tailscale (see 2.4) |
+| Network | same LAN subnet | Multicast discovery does **not** cross Tailscale (see 2.4) |
 
 ```bash
 export ROS_DOMAIN_ID=0
@@ -100,7 +100,7 @@ FCI accepts **one client at a time**. Before starting anything, make sure nobody
 The robot must be unlocked and in execution mode, **not "User stopped"**. Otherwise `fr3_arm_controller` fails to activate, and the commander refuses to arm.
 
 ```bash
-ssh -i ~/.ssh/id_ed25519_franka_migration rebelfranka@<robot-pc>
+ssh rebelfranka@<robot-pc>
 # the login shell is zsh: wrap sourcing in bash, e.g.  bash -c 'source ... && ros2 launch ...'
 ```
 

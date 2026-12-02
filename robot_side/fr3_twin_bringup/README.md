@@ -63,7 +63,7 @@ Haptic tab = haptic. In freedrive and haptic, STOP also switches to idle (the ar
 ## What the launch starts
 
 `ros2 launch fr3_twin_bringup twin.launch.py` takes these arguments: `mode`, `dry_run` (default `true`),
-`robot_ip` (default `<fci-ip>`), `use_fake_hardware`, `load_gripper`, `foxglove` and `cameras`.
+`robot_ip` (the FCI address; `fr3twin` passes `FR3_IP`), `use_fake_hardware`, `load_gripper`, `foxglove` and `cameras`.
 
 It starts:
 - `ros2_control_node` with `FrankaHardwareInterface`. Joints go to `/franka/joint_states`, and the

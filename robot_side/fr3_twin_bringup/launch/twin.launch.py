@@ -1,7 +1,7 @@
 """Robot-side stack for the Isaac Sim digital twin: one launch, one FCI connection.
 
   ros2 launch fr3_twin_bringup twin.launch.py [mode:=idle|twin|freedrive|haptic] [dry_run:=true|false]
-      [robot_ip:=<fci-ip>] [use_fake_hardware:=false] [foxglove:=false] [cameras:=false]
+      robot_ip:=<FCI address> [use_fake_hardware:=false] [foxglove:=false] [cameras:=false]
 
 Starts franka_ros2's driver (ros2_control_node + FrankaHardwareInterface), the gripper,
 the joint-state and robot-state broadcasters, robot_state_publisher, joint_state_publisher
@@ -45,6 +45,8 @@ def _setup(context):
     mode = {"follow": "twin"}.get(mode, mode)  # earlier name
     if mode not in MODES:
         raise RuntimeError(f"mode:={mode} is not one of {list(MODES)}")
+    if not fake and not robot_ip:
+        raise RuntimeError("robot_ip:=<FCI address> is required (or use_fake_hardware:=true)")
 
     xacro = os.path.join(get_package_share_directory("franka_bringup"), "urdf", "franka_arm.urdf.xacro")
     description = {"robot_description": ParameterValue(Command([
@@ -88,7 +90,7 @@ def generate_launch_description():
         DeclareLaunchArgument("mode", default_value="idle", description=f"initial mode: {', '.join(MODES)}"),
         DeclareLaunchArgument("dry_run", default_value="true",
                               description="commander dry run: plans and checks, never sends motions"),
-        DeclareLaunchArgument("robot_ip", default_value="<fci-ip>", description="FCI address of the FR3"),
+        DeclareLaunchArgument("robot_ip", default_value="", description="FCI address of the FR3 (required unless fake)"),
         DeclareLaunchArgument("use_fake_hardware", default_value="false",
                               description="ros2_control mock hardware instead of the robot (no FCI)"),
         DeclareLaunchArgument("load_gripper", default_value="true"),
