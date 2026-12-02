@@ -1,0 +1,95 @@
+# Franka Research 3 digital twin: scene + ROS 2 settings.
+# Units: metres, radians, seconds. World frame: z up, origin on the floor.
+
+table:
+  # Real lab table: white, 74 x 74 cm top, 75 cm high (floor -> top surface).
+  size_x: 0.74
+  size_y: 0.74
+  height: 0.75
+  top_thickness: 0.03
+  leg_size: 0.04          # square legs, inset by leg_inset from the edges
+  leg_inset: 0.03
+  color: [0.92, 0.92, 0.92]
+  position_xy: [0.0, 0.0] # table centre in the world
+
+robot:
+  usd: assets/fr3/fr3.usd
+  prim_path: /World/fr3
+  # fr3_link0 origin relative to the table-top centre (on the top surface).
+  # Measure on the real setup and update; x points the way the robot faces at q1 = 0.
+  base_offset_xy: [0.0, 0.0]
+  base_yaw: 0.0
+  # franka_ros2 / MoveIt "ready" pose.
+  initial_joint_positions:
+    fr3_joint1: 0.0
+    fr3_joint2: -0.785398
+    fr3_joint3: 0.0
+    fr3_joint4: -2.356194
+    fr3_joint5: 0.0
+    fr3_joint6: 1.570796
+    fr3_joint7: 0.785398
+    fr3_finger_joint1: 0.04
+  # The real FR3 compensates its own gravity; doing the same here lets the
+  # position drives track commanded joints without sag.
+  disable_gravity: true
+  drives:
+    arm:
+      stiffness: 10000.0   # N*m/rad
+      damping: 100.0       # N*m*s/rad
+      max_force:           # N*m, FR3 torque limits from franka_description
+        fr3_joint1: 87.0
+        fr3_joint2: 87.0
+        fr3_joint3: 87.0
+        fr3_joint4: 87.0
+        fr3_joint5: 12.0
+        fr3_joint6: 12.0
+        fr3_joint7: 12.0
+    gripper:
+      stiffness: 2000.0    # N/m
+      damping: 100.0       # N*s/m
+      max_force: 100.0     # N
+
+physics:
+  dt: 0.004166667          # 240 Hz
+  rendering_dt: 0.016666667
+
+ros2:
+  # Must match the robot computer `rebelfranka` (<robot-pc>): ROS 2 Jazzy defaults,
+  # i.e. FastDDS on domain 0, discovering peers across the lab subnet.
+  distro: jazzy
+  domain_id: 0
+  rmw_implementation: rmw_fastrtps_cpp
+  automatic_discovery_range: SUBNET
+  # Everything the sim publishes/subscribes lives under this namespace so it can
+  # never collide with the real robot's /joint_states, /tf or controller topics.
+  namespace: isaac
+  # /clock is the only un-namespaced topic. Off by default: domain 0 is shared with
+  # the whole lab network, and a sim clock there would confuse nodes using sim time.
+  publish_clock: false
+  topics:
+    joint_states: joint_states    # out: sensor_msgs/JointState  -> /isaac/joint_states
+    joint_command: joint_command  # in:  sensor_msgs/JointState  -> /isaac/joint_command
+    tf: tf                        # out: tf2_msgs/TFMessage       -> /isaac/tf
+  # Mirror the real robot. Sources on rebelfranka: fr3_state_publisher (~/fr3_ws, read-only,
+  # remapped to /tracking/joint_states) or franka_ros2 (/franka/joint_states + gripper), never
+  # both (FCI serves one client). Positions and velocities drive the sim; measured torques are
+  # ignored. While the robot streams, it overrides /isaac/joint_command.
+  mirror:
+    enabled: true
+    topics:
+      - /tracking/joint_states        # fr3_state_publisher (read-only)
+      - /franka/joint_states          # franka_ros2 arm (when the commander stack runs)
+      - /franka_gripper/joint_states  # franka_ros2 gripper
+
+# "Move, then confirm": pose a target arm in the twin; fr3_twin_commander on rebelfranka
+# plans and checks it from the measured robot state and executes it after Arm + Execute.
+commander:
+  enabled: true
+  namespace: /twin_commander
+  state_topics: [/tracking/joint_states, /franka/joint_states, /franka_gripper/joint_states]
+  target_prim: /World/fr3_target
+  gripper_prim: /World/gripper_target   # draggable / snappable copy of the hand
+  path_prim: /World/plan_path
+  target_color: [1.0, 0.4, 0.0]
+  target_opacity: 0.5
+  gripper_opacity: 0.8

@@ -1,0 +1,242 @@
+{
+  "configById": {
+    "3D!fr3": {
+      "cameraState": {
+        "distance": 2.0,
+        "perspective": true,
+        "phi": 60,
+        "thetaOffset": 135,
+        "targetOffset": [
+          0.15,
+          0,
+          0.35
+        ],
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "fovy": 45,
+        "near": 0.01,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "followTf": "base",
+      "scene": {
+        "enableStats": false
+      },
+      "transforms": {},
+      "topics": {
+        "/fr3/robot": {
+          "visible": true
+        },
+        "/fr3/tcp_pose": {
+          "visible": true,
+          "type": "axis",
+          "axisScale": 0.5
+        },
+        "/robot_description": {
+          "visible": false
+        }
+      },
+      "layers": {
+        "grid": {
+          "visible": true,
+          "layerId": "foxglove.Grid",
+          "frameId": "base",
+          "size": 2,
+          "divisions": 20,
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "order": 1
+        }
+      },
+      "publish": {
+        "type": "point"
+      },
+      "imageMode": {},
+      "foxglovePanelTitle": "FR3"
+    },
+    "Plot!positions": {
+      "paths": [
+        {
+          "value": "/fr3/joint_states.position[0]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J1"
+        },
+        {
+          "value": "/fr3/joint_states.position[1]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J2"
+        },
+        {
+          "value": "/fr3/joint_states.position[2]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J3"
+        },
+        {
+          "value": "/fr3/joint_states.position[3]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J4"
+        },
+        {
+          "value": "/fr3/joint_states.position[4]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J5"
+        },
+        {
+          "value": "/fr3/joint_states.position[5]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J6"
+        },
+        {
+          "value": "/fr3/joint_states.position[6]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J7"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 20,
+      "sidebarDimension": 240,
+      "foxglovePanelTitle": "Joint positions (rad)"
+    },
+    "Plot!velocities": {
+      "paths": [
+        {
+          "value": "/fr3/joint_states.velocity[0]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J1"
+        },
+        {
+          "value": "/fr3/joint_states.velocity[1]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J2"
+        },
+        {
+          "value": "/fr3/joint_states.velocity[2]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J3"
+        },
+        {
+          "value": "/fr3/joint_states.velocity[3]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J4"
+        },
+        {
+          "value": "/fr3/joint_states.velocity[4]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J5"
+        },
+        {
+          "value": "/fr3/joint_states.velocity[5]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J6"
+        },
+        {
+          "value": "/fr3/joint_states.velocity[6]",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "J7"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 20,
+      "sidebarDimension": 240,
+      "foxglovePanelTitle": "Joint velocities (rad/s)"
+    },
+    "Plot!gripper": {
+      "paths": [
+        {
+          "value": "/fr3/gripper_width.data",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "width"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 20,
+      "sidebarDimension": 240,
+      "foxglovePanelTitle": "Gripper width (m)"
+    },
+    "RawMessages!status": {
+      "topicPath": "/twin_commander/status.data",
+      "diffTopicPath": "",
+      "diffMethod": "custom",
+      "diffEnabled": false,
+      "showFullMessageForDiff": false,
+      "expansion": "all",
+      "foxglovePanelTitle": "Commander status"
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "direction": "row",
+    "splitPercentage": 45,
+    "first": "3D!fr3",
+    "second": {
+      "direction": "column",
+      "splitPercentage": 38,
+      "first": "Plot!positions",
+      "second": {
+        "direction": "column",
+        "splitPercentage": 55,
+        "first": "Plot!velocities",
+        "second": {
+          "direction": "row",
+          "splitPercentage": 50,
+          "first": "Plot!gripper",
+          "second": "RawMessages!status"
+        }
+      }
+    }
+  }
+}

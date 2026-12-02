@@ -1,0 +1,39 @@
+# fr3_twin_commander parameters. Motion limits apply to every plan; keep them conservative.
+twin_commander:
+  ros__parameters:
+    dry_run: true                 # true: never creates action clients, cannot move the robot
+    arm_action: /fr3_arm_controller/follow_joint_trajectory
+    controller_name: fr3_arm_controller   # must be "active" in the controller manager to arm / execute
+    controller_manager: /controller_manager
+    gripper_action: /franka_gripper/gripper_action
+    joint_state_topics: [/franka/joint_states, /franka_gripper/joint_states]
+    state_timeout: 0.5            # s: joint states older than this block planning/execution and stop motion
+    plan_timeout: 120.0           # s: a plan must be executed within this time
+    arm_timeout: 300.0            # s without activity -> disarm
+    start_tolerance: 0.01         # rad: robot must still be at the plan's start
+    tracking_tolerance: 0.10      # rad: deviation from the plan that cancels the motion
+    gripper_max_effort: 20.0      # N grasp force when closing on an object
+    # Live follow (twin target streamed to fr3_arm_controller's joint_trajectory topic)
+    follow_topic: /fr3_arm_controller/joint_trajectory
+    follow_rate: 10.0             # Hz: how often a new target is planned, checked and streamed
+    follow_timeout: 0.5           # s without targets from the twin -> brake and disarm
+    follow_arm_tolerance: 0.02    # rad: the target must be at the robot when arming
+    follow_max_lead: 0.6          # rad: a target further ahead is approached in steps
+    follow_max_jump: 1.0          # rad: a target jumping further at once (arm flip, slider click) is refused
+    follow_brake_acc: 2.0         # rad/s^2 when braking (stop, disarm, twin lost)
+    follow_check_step: 0.04       # rad of joint travel between checked poses
+    follow_gripper_deadband: 0.002  # m per finger: smaller gripper target changes are ignored
+    # Planner limits (base frame of the robot, metres / radians / seconds)
+    max_joint_speed: 0.5
+    max_joint_acc: 1.0
+    max_tcp_speed: 0.10           # same as the Telekinesis app's cap
+    joint_limit_margin: 0.05
+    min_duration: 1.0
+    max_duration: 30.0
+    table_z: 0.0                  # robot stands on the table top
+    table_clearance: 0.01
+    workspace_min: [-0.80, -0.80, 0.0]
+    workspace_max: [0.85, 0.80, 1.20]
+    self_collision_margin: 0.0
+    sample_period: 0.02
+    point_period: 0.05

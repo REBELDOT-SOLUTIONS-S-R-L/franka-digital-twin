@@ -1,0 +1,7 @@
+# Isaac Sim / NvStreamer profiler traces
+*.etli
+# Python
+__pycache__/
+*.pyc
+# Run logs (screenshots referenced by the README are kept)
+logs/*.log
