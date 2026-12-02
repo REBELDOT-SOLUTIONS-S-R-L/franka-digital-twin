@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+# fr3twin: the robot-side stack of the FR3 digital twin on the robot PC.
+#
+#   fr3twin start [--mode idle|follow|freedrive] [--live] [--bg] [--foxglove] [--cameras] [--fake]
+#   fr3twin mode idle|follow|freedrive     switch who moves the arm (also from the twin's panel)
+#   fr3twin status                         robot reachability, who holds FCI, mode, commander state
+#   fr3twin stop                           stop the stack (brakes and disarms first)
+#   fr3twin logs                           follow the output of a --bg stack
+#
+# start checks that nothing else holds FCI, sources the ROS workspaces in the right order and
+# runs `ros2 launch fr3_twin_bringup twin.launch.py`. It runs in the foreground (Ctrl+C stops
+# it) unless --bg is given; then it runs as the systemd user unit "fr3twin" and survives logout.
+# The commander starts in DRY RUN (it cannot send motions) unless --live is given.
+set -uo pipefail
+
+FCI_IP="${FR3_IP:-<fci-ip>}"
+FRANKA_WS="${FRANKA_ROS2_WS:-$HOME/workspace/franka_ros2_ws}"
+TWIN_WS="${FR3_TWIN_WS:-$HOME/fr3_ws}"
+UNIT=fr3twin
+MODES="idle follow freedrive"
+
+if [[ -t 1 ]]; then
+    RED=$'\e[31m' YEL=$'\e[33m' GRN=$'\e[32m' BLD=$'\e[1m' RST=$'\e[0m'
+else
+    RED="" YEL="" GRN="" BLD="" RST=""
+fi
+err()  { echo "${RED}error:${RST} $*" >&2; }
+warn() { echo "${YEL}warning:${RST} $*" >&2; }
+ok()   { echo "${GRN}ok:${RST} $*"; }
+die()  { err "$*"; exit 1; }
+
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
+
+ros_env() {
+    local f
+    for f in /opt/ros/jazzy/setup.bash "$FRANKA_WS/install/setup.bash" "$TWIN_WS/install/setup.bash"; do
+        [[ -f "$f" ]] || die "$f not found (build the workspace; for $TWIN_WS: ./run.sh deploy-robot on the workstation)"
+        set +u; source "$f"; set -u
+    done
+}
+
+# --- what is running ---------------------------------------------------------------------------
+unit_active() { systemctl --user is-active --quiet "$UNIT" 2>/dev/null; }
+# PIDs of a foreground twin launch (bracket: the pattern must not match this shell's own command line)
+launch_pids() { pgrep -f "ros2 launch fr3_twin_bringu[p]" || true; }
+stack_running() { unit_active || [[ -n "$(launch_pids)" ]]; }
+
+# "pid name" of local processes with a TCP connection to the robot other than Desk (443): FCI clients
+fci_holders() {
+    ss -Htnp state established dst "$FCI_IP" 2>/dev/null | grep -v ":443 " \
+        | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u | while read -r pid; do
+            echo "$pid $(ps -o args= -p "$pid" | cut -c1-110)"
+        done
+}
+
+proc_list() { pgrep -af "$1" | cut -c1-120 || true; }
+
+describe_holders() {
+    local holders="$1"
+    echo "$holders" | sed 's/^/    /' >&2
+    if echo "$holders" | grep -q "telekinesis"; then
+        echo "  The Telekinesis app is running a job: stop it from its web page (:8080)." >&2
+    fi
+    if echo "$holders" | grep -q "fr3_state"; then
+        echo "  fr3_state_publisher holds FCI: stop it (Ctrl+C in its terminal)." >&2
+    fi
+}
+
+# --- start ---------------------------------------------------------------------------------------
+preflight() {
+    local fake="$1" failed=0 holders others
+    if stack_running; then
+        err "the twin stack is already running (fr3twin status / fr3twin stop)"
+        return 1
+    fi
+    others="$(proc_list '[r]os2_control_node')"
+    if [[ -n "$others" ]]; then
+        err "another ros2_control_node is running (example.launch.py / moveit.launch.py?):"
+        echo "$others" | sed 's/^/    /' >&2
+        failed=1
+    fi
+    others="$(proc_list '[f]r3_state_publisher')"
+    if [[ -n "$others" ]]; then
+        err "fr3_state_publisher is running; it holds FCI and publishes the same joints:"
+        echo "$others" | sed 's/^/    /' >&2
+        failed=1
+    fi
+    if [[ "$fake" == true ]]; then
+        ok "fake hardware: the robot is not contacted"
+        return $failed
+    fi
+    if ! ping -c1 -W1 "$FCI_IP" >/dev/null 2>&1; then
+        err "the robot ($FCI_IP) does not answer: is the Control on and its cable plugged into this PC?"
+        return 1
+    fi
+    ok "robot reachable at $FCI_IP"
+    if timeout 2 bash -c "exec 3<>/dev/tcp/$FCI_IP/443" 2>/dev/null; then
+        ok "Desk answers"
+    else
+        warn "Desk (https://$FCI_IP) does not answer: the robot may still be booting"
+    fi
+    holders="$(fci_holders)"
+    if [[ -n "$holders" ]]; then
+        err "something on this PC is connected to the robot (FCI serves one client):"
+        describe_holders "$holders"
+        failed=1
+    else
+        ok "nothing on this PC holds FCI"
+    fi
+    if [[ -n "$(proc_list '[t]elekinesis-demo-app')" ]]; then
+        warn "the Telekinesis app is running; it takes FCI when a job is started from its web page (:8080)"
+    fi
+    echo "  In Desk: joints unlocked, FCI activated, robot in execution mode (stop button released)."
+    return $failed
+}
+
+cmd_start() {
+    local mode=idle live=false bg=false fake=false foxglove=false cameras=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --mode) mode="${2:-}"; shift ;;
+            --mode=*) mode="${1#*=}" ;;
+            --live) live=true ;;
+            --bg) bg=true ;;
+            --fake) fake=true ;;
+            --foxglove) foxglove=true ;;
+            --cameras) cameras=true ;;
+            -h|--help) usage; return 0 ;;
+            *) die "unknown option $1 (fr3twin --help)" ;;
+        esac
+        shift
+    done
+    [[ " $MODES " == *" $mode "* ]] || die "--mode must be one of: $MODES"
+    preflight "$fake" || die "not started"
+
+    local dry=true
+    [[ "$live" == true ]] && dry=false
+    local args=(mode:="$mode" dry_run:="$dry" robot_ip:="$FCI_IP" use_fake_hardware:="$fake"
+                foxglove:="$foxglove" cameras:="$cameras")
+    echo "${BLD}Starting the twin stack${RST}: mode $mode, commander $([[ $dry == true ]] && echo 'DRY RUN' || echo "${RED}LIVE (can move the robot)${RST}")"
+    [[ "$mode" == freedrive ]] && warn "freedrive: the arm floats as soon as the controller starts; hold it or keep it clear"
+
+    if [[ "$bg" == false ]]; then
+        ros_env
+        exec ros2 launch fr3_twin_bringup twin.launch.py "${args[@]}"
+    fi
+
+    systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+    local env=(-E FR3_IP="$FCI_IP" -E FRANKA_ROS2_WS="$FRANKA_WS" -E FR3_TWIN_WS="$TWIN_WS") v
+    for v in ROS_DOMAIN_ID ROS_AUTOMATIC_DISCOVERY_RANGE ROS_STATIC_PEERS RMW_IMPLEMENTATION; do
+        [[ -n "${!v:-}" ]] && env+=(-E "$v=${!v}")
+    done
+    # SIGINT to ros2 launch only (KillMode=mixed): it shuts the nodes down in order, so the
+    # commander brakes and disarms before the driver stops.
+    systemd-run --user --unit="$UNIT" --collect --quiet \
+        -p KillMode=mixed -p KillSignal=SIGINT -p TimeoutStopSec=20 -p LimitRTPRIO=99 \
+        "${env[@]}" \
+        bash -c "set +u; source /opt/ros/jazzy/setup.bash && source '$FRANKA_WS/install/setup.bash' \
+                 && source '$TWIN_WS/install/setup.bash' && exec ros2 launch fr3_twin_bringup twin.launch.py ${args[*]}" \
+        || die "systemd-run failed"
+    echo "Started in the background (systemd user unit $UNIT). Waiting for the commander..."
+    ros_env
+    local i
+    for i in $(seq 20); do
+        sleep 1
+        unit_active || { err "the stack exited:"; journalctl --user -u "$UNIT" -n 30 --no-pager -o cat >&2; exit 1; }
+        if ros2 run fr3_twin_commander twinctl status >/dev/null 2>&1; then
+            ros2 run fr3_twin_commander twinctl status
+            echo "fr3twin logs: follow its output; fr3twin stop: stop it"
+            return 0
+        fi
+    done
+    warn "no commander status after 20 s; check fr3twin logs"
+}
+
+# --- other commands -----------------------------------------------------------------------------
+cmd_stop() {
+    if unit_active; then
+        echo "Stopping $UNIT (the commander brakes and disarms first)..."
+        systemctl --user stop "$UNIT" && ok "stopped"
+        return
+    fi
+    local pids
+    pids="$(launch_pids)"
+    [[ -n "$pids" ]] || { echo "the twin stack is not running"; return 0; }
+    echo "Stopping the foreground stack (SIGINT to ros2 launch: $pids)..."
+    local pid i
+    for pid in $pids; do kill -INT "$pid" 2>/dev/null; done
+    for i in $(seq 20); do
+        [[ -z "$(launch_pids)" ]] && { ok "stopped"; return 0; }
+        sleep 1
+    done
+    err "still running after 20 s: $(launch_pids)"
+    return 1
+}
+
+cmd_status() {
+    if unit_active; then
+        echo "stack:       running (background unit $UNIT)"
+    elif [[ -n "$(launch_pids)" ]]; then
+        echo "stack:       running (foreground, pid $(launch_pids | tr '\n' ' '))"
+    else
+        echo "stack:       not running"
+    fi
+    if ping -c1 -W1 "$FCI_IP" >/dev/null 2>&1; then
+        echo "robot:       reachable at $FCI_IP"
+    else
+        echo "robot:       ${RED}not reachable${RST} at $FCI_IP"
+    fi
+    local holders
+    holders="$(fci_holders)"
+    if [[ -n "$holders" ]]; then
+        echo "FCI held by:"
+        echo "$holders" | sed 's/^/    /'
+    else
+        echo "FCI held by: nobody on this PC"
+    fi
+    [[ -n "$(proc_list '[t]elekinesis-demo-app')" ]] && echo "telekinesis: app running (takes FCI only while a job runs)"
+    if stack_running; then
+        ros_env
+        ros2 run fr3_twin_commander twinctl status
+    fi
+}
+
+cmd_mode() {
+    [[ $# -eq 1 && " $MODES " == *" $1 "* ]] || die "usage: fr3twin mode {${MODES// /|}}"
+    stack_running || die "the twin stack is not running (fr3twin start)"
+    ros_env
+    exec ros2 run fr3_twin_commander twinctl mode "$1"
+}
+
+cmd_logs() {
+    if systemctl --user status "$UNIT" >/dev/null 2>&1 || journalctl --user -u "$UNIT" -n 1 -q --no-pager >/dev/null 2>&1; then
+        exec journalctl --user -u "$UNIT" -f -n 100 -o cat
+    fi
+    local latest="$HOME/.ros/log/latest/launch.log"
+    [[ -f "$latest" ]] || die "no logs found"
+    echo "(no background unit; showing $latest)"
+    exec tail -n 100 -f "$latest"
+}
+
+case "${1:-}" in
+    start)  shift; cmd_start "$@" ;;
+    stop)   cmd_stop ;;
+    status) cmd_status ;;
+    mode)   shift; cmd_mode "$@" ;;
+    logs)   cmd_logs ;;
+    -h|--help|help|"") usage ;;
+    *) err "unknown command $1"; usage; exit 2 ;;
+esac

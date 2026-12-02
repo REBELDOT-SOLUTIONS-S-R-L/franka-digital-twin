@@ -200,6 +200,25 @@ class SelfTest:
         c.set_follow(False)
         ok = yield from self._wait(lambda: (link.status or {}).get("follow") is False and link.state() == "disarmed", 5.0)
         self._check(ok and c.exec_button.enabled, f"live follow off: disarmed, plan/execute enabled again: {link.last_reply}")
+        # Modes: freedrive hides the targets and refuses arming; follow brings them back on the robot.
+        visibility = lambda: UsdGeom.Imageable(c.stage.GetPrimAtPath(c._target_paths[0])).ComputeVisibility()  # noqa: E731
+        c.set_mode("freedrive")
+        ok = yield from self._wait(lambda: link.mode() == "freedrive", 8.0)
+        yield
+        self._check(ok and visibility() == UsdGeom.Tokens.invisible and c._mode_colors.get("freedrive") == 0xFF1E6AB0,
+                    f"mode freedrive: target hidden ({visibility()}), button lit: {link.status.get('message')}")
+        link.last_reply = ""
+        c.set_armed(True)
+        ok = yield from self._wait(lambda: link.last_reply.startswith("arm"), 5.0)
+        yield from self._wait(lambda: False, 0.3)
+        self._check(ok and link.state() == "disarmed" and "freedrive" in link.last_reply,
+                    f"arming refused in freedrive: {link.last_reply}")
+        c.set_mode("follow")
+        ok = yield from self._wait(lambda: link.mode() == "follow", 8.0)
+        yield
+        err = float(np.max(np.abs(c.q_target - link.q_real)))
+        self._check(ok and visibility() == UsdGeom.Tokens.inherited and err < 1e-3,
+                    f"mode follow: target shown again on the robot ({err:.4f} rad): {link.status.get('message')}")
         # Picture: an offset, planned target next to the mirrored arm.
         c.sync_to_robot()
         c.move_marker_by([0.05, 0.30, -0.10])

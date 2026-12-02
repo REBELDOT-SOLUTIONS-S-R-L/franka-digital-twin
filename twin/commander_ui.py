@@ -5,6 +5,10 @@ fr3_twin_commander (on the robot laptop) to move the real FR3 there, in one of t
 - Live follow: toggle it on (the target jumps to the robot), arm, and the robot follows the
   target as you move it. The target turns red when the commander refuses to follow it.
 
+Both need the robot in "follow" mode. The Mode row switches the arm controller on the robot
+(through the commander): Idle (the robot holds still), Follow (the twin moves it), Freedrive
+(zero torque, move the arm by hand; the target is hidden and the twin just mirrors the arm).
+
 - Gripper target (/World/gripper_target): a copy of the Franka Hand. Drag it (W / E), or snap it onto
   an object's surface or centre; the target arm follows by IK. Its frame is the TCP with +Z pointing
   out of the back of the hand, so surface snap (which aligns +Z with the surface normal) makes the
@@ -40,6 +44,8 @@ LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability
 LATEST = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
 HAND_LINKS = ("fr3_hand", "fr3_leftfinger", "fr3_rightfinger")
 FLIP = np.diag([1.0, -1.0, -1.0, 1.0])  # TCP <-> grasp frame (180 deg about x): +Z out of the back of the hand
+
+MODES = {"idle": "Idle", "follow": "Follow", "freedrive": "Freedrive"}  # commander mode: button label
 
 SNAP = "/exts/omni.kit.manipulator.tool.snap"
 SNAP_MODES = {  # label: (enabled, providers, conform to the surface normal)
@@ -196,6 +202,7 @@ class CommanderLink:
         self.stop_cli = self.node.create_client(Trigger, f"{ns}/stop")
         self.follow_cli = self.node.create_client(SetBool, f"{ns}/follow")
         self.follow_pub = self.node.create_publisher(JointState, f"{ns}/follow_goal", 1)
+        self.mode_cli = {m: self.node.create_client(Trigger, f"{ns}/mode/{m}") for m in MODES}
         self.last_reply, self.reply_time = "", 0.0
 
     def _on_joints(self, msg: JointState) -> None:
@@ -224,6 +231,9 @@ class CommanderLink:
 
     def state(self) -> str:
         return (self.status or {}).get("state", "?") if self.connected() else "offline"
+
+    def mode(self) -> str | None:
+        return (self.status or {}).get("mode") if self.connected() else None
 
     def send_goal(self, goal_id: str, q: np.ndarray, finger: float) -> None:
         msg = JointState(name=list(ARM_JOINTS) + [FINGER_JOINT], position=[float(v) for v in q] + [float(finger)])
@@ -284,6 +294,8 @@ class TwinCommander:
         self._follow_reconciled = 0.0
         self._path_key = "unset"
         self._suppress = False
+        self._targets_visible = True
+        self._target_paths = (c["target_prim"], c["gripper_prim"])
         self.arm.set_pose(self.q_target, self.finger_target)
         self.arm.set_hand_visible(False)
 
@@ -382,6 +394,23 @@ class TwinCommander:
     def stop(self) -> None:
         self.link.call(self.link.stop_cli, Trigger.Request(), "STOP")
 
+    def set_mode(self, mode: str) -> None:
+        """Switch the robot's arm controller (the commander disarms first)."""
+        if mode != "follow" and self.follow_on:
+            self.set_follow(False)
+        self.link.call(self.link.mode_cli[mode], Trigger.Request(), f"mode {mode}")
+
+    def _show_targets(self, visible: bool) -> None:
+        """Hide the target arm and gripper in freedrive: there is nothing to target."""
+        if visible == self._targets_visible:
+            return
+        self._targets_visible = visible
+        for path in self._target_paths:
+            img = UsdGeom.Imageable(self.stage.GetPrimAtPath(path))
+            img.MakeVisible() if visible else img.MakeInvisible()
+        if visible:
+            self.sync_to_robot()  # reappear on the arm, wherever the hand left it
+
     # -------------------------------------------------------------- per frame
     def update(self) -> None:
         self._dock()
@@ -395,6 +424,7 @@ class TwinCommander:
             q, ep, er = self.model.ik(self.base_T_world @ g @ FLIP, self.q_target, margin=0.02)
             self.q_target, self.ik_error = q, (ep, er)
         self._update_follow()
+        self._show_targets(self.link.mode() != "freedrive")
         plan = None if self.follow_on else self._accepted_plan()
         if self.planning_since is not None:
             last = (self.link.status or {}).get("last_plan") or {}
@@ -542,6 +572,11 @@ class TwinCommander:
 
                     with ui.CollapsableFrame("Robot", height=0):
                         with ui.VStack(spacing=8, height=0):
+                            with ui.HStack(height=30, spacing=4):
+                                ui.Label("Mode", width=44)
+                                self.mode_buttons = {m: ui.Button(label, clicked_fn=lambda m=m: self.set_mode(m))
+                                                     for m, label in MODES.items()}
+                                self._mode_colors = {}
                             with ui.HStack(height=30, spacing=6):
                                 self.follow_model = ui.SimpleBoolModel(False)
                                 self.follow_model.add_value_changed_fn(
@@ -597,6 +632,7 @@ class TwinCommander:
         age = now - link.q_time if link.q_real is not None else None
         state = link.state()
         self.lbl_conn.text = (f"Commander: {state.upper()}" + ("  |  DRY RUN" if st.get("dry_run") and link.connected() else "")
+                              + (f"  |  {(link.mode() or '?').upper()}" if link.connected() else "")
                               + "  |  robot joints: " + ("none" if age is None else f"{age * 1000:.0f} ms"))
 
         # activity bar: executing / previewing show progress, planning sweeps, following shows the lag
@@ -651,6 +687,12 @@ class TwinCommander:
         else:
             self.lbl_plan.text = "No plan for this target"
 
+        mode, switching = link.mode(), st.get("mode_switching")
+        for m, button in self.mode_buttons.items():
+            color = 0xFF1E6AB0 if m == mode else 0xFF2A7AA0 if m == switching else 0xFF4A4A4A
+            if self._mode_colors.get(m) != color:
+                self._mode_colors[m] = color
+                button.set_style({"Button": {"background_color": color}})
         armed = state in ("armed", "executing", "following")
         self.arm_button.text = "Armed" if armed else "Disarmed"
         self.arm_button.set_style({"Button": {"background_color": 0xFF1F8A3D if armed else 0xFF4A4A4A}})

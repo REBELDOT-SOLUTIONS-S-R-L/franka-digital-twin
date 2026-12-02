@@ -5,7 +5,9 @@ chain can be exercised without hardware:
   /franka/joint_states, /franka_gripper/joint_states       (sensor_msgs/JointState)
   /fr3_arm_controller/follow_joint_trajectory               (control_msgs/FollowJointTrajectory)
   /fr3_arm_controller/joint_trajectory                      (trajectory_msgs/JointTrajectory, live follow)
-  /controller_manager/list_controllers                      (fr3_arm_controller "active", or --controller-state)
+  /controller_manager/list_controllers                      (fr3_arm_controller "active", or --controller-state;
+                                                             gravity_compensation_example_controller "inactive")
+  /controller_manager/switch_controller                     (STRICT: refuses unknown / not-active-to-stop names)
   /franka_gripper/gripper_action                            (control_msgs/GripperCommand)
 Trajectories are followed by interpolating their points; the gripper moves at 50 mm/s. Like
 ros2_controllers' JTC (jazzy), a topic trajectory replaces the current one, is blended in from
@@ -27,7 +29,7 @@ import numpy as np
 import rclpy
 from control_msgs.action import FollowJointTrajectory, GripperCommand
 from controller_manager_msgs.msg import ControllerState
-from controller_manager_msgs.srv import ListControllers
+from controller_manager_msgs.srv import ListControllers, SwitchController
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -43,7 +45,7 @@ READY = [0.0, -0.785398, 0.0, -2.356194, 0.0, 1.570796, 0.785398]
 class MockRobot(Node):
     def __init__(self, rate: float, controller_state: str = "active"):
         super().__init__("mock_fr3")
-        self.controller_state = controller_state
+        self.controllers = {"fr3_arm_controller": controller_state, "gravity_compensation_example_controller": "inactive"}
         self.q = np.array(READY)
         self.finger = 0.04
         self.lock = threading.Lock()
@@ -54,6 +56,7 @@ class MockRobot(Node):
         self.create_timer(1.0 / 30.0, self._publish_gripper, callback_group=group)
         accept = lambda goal: GoalResponse.ACCEPT if self.controller_state == "active" else GoalResponse.REJECT  # noqa: E731
         self.create_service(ListControllers, "/controller_manager/list_controllers", self._list, callback_group=group)
+        self.create_service(SwitchController, "/controller_manager/switch_controller", self._switch, callback_group=group)
         cancel = lambda goal: CancelResponse.ACCEPT  # noqa: E731
         ActionServer(self, FollowJointTrajectory, "/fr3_arm_controller/follow_joint_trajectory", self._follow,
                      goal_callback=accept, cancel_callback=cancel, callback_group=group)
@@ -69,9 +72,31 @@ class MockRobot(Node):
     def _now(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
 
+    @property
+    def controller_state(self) -> str:
+        return self.controllers["fr3_arm_controller"]
+
     def _list(self, request, response):
-        response.controller = [ControllerState(name="fr3_arm_controller", state=self.controller_state,
-                                               type="joint_trajectory_controller/JointTrajectoryController")]
+        response.controller = [ControllerState(name=name, state=state) for name, state in self.controllers.items()]
+        return response
+
+    def _switch(self, request, response):
+        names = list(request.activate_controllers) + list(request.deactivate_controllers)
+        bad = [n for n in names if n not in self.controllers]
+        bad += [n for n in request.deactivate_controllers if self.controllers.get(n) != "active"]
+        bad += [n for n in request.activate_controllers if self.controllers.get(n) != "inactive"]
+        response.ok = not bad
+        if bad:
+            self.get_logger().error(f"switch refused: {bad}")
+            return response
+        for n in request.deactivate_controllers:
+            self.controllers[n] = "inactive"
+        for n in request.activate_controllers:
+            self.controllers[n] = "active"
+        if self.controllers["fr3_arm_controller"] != "active":
+            with self.lock:
+                self.topic_traj = None  # a deactivated JTC stops following
+        self.get_logger().info(f"controllers: {self.controllers}")
         return response
 
     def _on_traj(self, msg: JointTrajectory):

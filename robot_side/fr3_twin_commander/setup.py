@@ -35,6 +35,7 @@ setup(
             f"commander = {PACKAGE}.commander:main",
             f"mock_robot = {PACKAGE}.mock_robot:main",
             f"check = {PACKAGE}.check:main",
+            f"twinctl = {PACKAGE}.twinctl:main",
         ],
     },
 )

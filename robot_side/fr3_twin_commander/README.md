@@ -44,7 +44,22 @@ It brakes (2 rad/s²) and disarms in these cases:
 
 The gripper follows once its target has been still for 0.3 s, one command at a time.
 
+## Modes
+
+`~/mode/idle`, `~/mode/follow` and `~/mode/freedrive` (`std_srvs/Trigger`) switch the arm controller in the
+controller manager:
+- idle: no controller;
+- follow: `fr3_arm_controller`;
+- freedrive: `gravity_compensation_example_controller`.
+
+The commander disarms first. Except into idle, it refuses while the arm moves faster than
+`mode_still_velocity`. Arming, Execute and live follow need the follow mode. `~/status` carries
+`mode`, `modes` and `mode_switching`. `twinctl mode <name>` / `twinctl status` call these from a shell.
+This is what `fr3twin` uses (see `fr3_twin_bringup`).
+
 ## Run (on rebelfranka)
+
+Normally `fr3twin start --mode follow [--live]` (package `fr3_twin_bringup`). By hand:
 
 ```bash
 source ~/workspace/franka_ros2_ws/install/setup.bash   # franka_ros2

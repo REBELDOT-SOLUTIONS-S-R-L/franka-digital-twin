@@ -66,6 +66,30 @@ So `run.sh` never sources system ROS. It uses the Jazzy libraries bundled with `
 (`python -m twin.ros_env` prints the exact environment). Any environment values you set yourself for
 `ROS_DOMAIN_ID`, `RMW_IMPLEMENTATION` or `ROS_AUTOMATIC_DISCOVERY_RANGE` take precedence.
 
+## On the robot PC: `fr3twin` and modes
+
+One command on rebelfranka starts everything the twin needs. It runs the driver, the gripper, the
+broadcasters and `fr3_twin_commander` from one launch (`robot_side/fr3_twin_bringup`), with one FCI connection:
+```bash
+fr3twin start                     # mode idle, commander in DRY RUN; Ctrl+C stops everything
+fr3twin start --mode freedrive    # move the arm by hand; the twin mirrors it
+fr3twin start --live --bg         # commander can move the robot; background, survives logout
+fr3twin mode idle|follow|freedrive
+fr3twin status | logs | stop
+```
+Before starting, it checks that the robot answers and that nothing on the PC holds FCI (Telekinesis job,
+`fr3_state_publisher`, another driver). If something does, it names it.
+`./run.sh deploy-robot` installs it to `~/.local/bin/fr3twin`.
+
+The **mode** is which arm controller runs:
+- **idle:** none; the robot holds its position.
+- **follow:** `fr3_arm_controller`; the twin moves the robot (both workflows below).
+- **freedrive:** gravity compensation; you move the arm by hand.
+
+Switching never restarts the driver. Switch from `fr3twin mode` or from the **Mode** row in the panel's
+*Robot* section. The commander disarms first and refuses to switch, except to idle, while the arm moves.
+In freedrive the orange target is hidden. Details are in `robot_side/fr3_twin_bringup/README.md`.
+
 ## Moving the real robot: move, then confirm
 
 ![target arm](logs/commander_selftest.png)
@@ -88,16 +112,16 @@ joint states stop.
   - The target arm follows by IK, and the panel shows when the pose is unreachable.
 - **Joints.** One slider per joint (degrees) plus the gripper opening (mm). These sliders and the gripper move together.
 - **Plan.** *Plan* asks the commander, which answers with a green TCP path and the duration, or the reason it refuses. *Preview* plays the motion on the target arm, and *Loop* repeats it. Any change to the target afterwards invalidates the plan.
-- **Robot.** *Armed / Disarmed* is a toggle. *EXECUTE* runs the plan, and *STOP* cancels and disarms. The bar under the status line sweeps while planning and fills while the robot moves.
+- **Robot.** *Mode* switches the robot between Idle, Follow and Freedrive; it must be in Follow to move it from here. *Armed / Disarmed* is a toggle. *EXECUTE* runs the plan, and *STOP* cancels and disarms. The bar under the status line sweeps while planning and fills while the robot moves.
 
-**On rebelfranka.** The robot accepts one FCI client at a time, so stop `fr3_state_publisher` and the Telekinesis app first.
+**On rebelfranka.**
 ```bash
-source ~/workspace/franka_ros2_ws/install/setup.bash && source ~/fr3_ws/install/setup.bash
-ros2 launch franka_fr3_moveit_config moveit.launch.py robot_ip:=<fci-ip> use_rviz:=false   # driver + fr3_arm_controller + gripper
-ros2 launch fr3_twin_commander commander.launch.py                  # DRY RUN: plans and validates, cannot move anything
-ros2 launch fr3_twin_commander commander.launch.py dry_run:=false   # real motion, after the dry run looks right
+fr3twin start --mode follow          # DRY RUN: plans and validates, cannot move anything
+fr3twin start --mode follow --live   # real motion, after the dry run looks right
 ```
-The mirror follows `/franka/joint_states` and `/franka_gripper/joint_states` while this driver runs.
+The mirror follows `/franka/joint_states` and `/franka_gripper/joint_states` while this stack runs.
+The older two-launch way (`franka_fr3_moveit_config moveit.launch.py` plus `fr3_twin_commander commander.launch.py`)
+still works, but has no modes.
 `./run.sh deploy-robot` copies and builds the robot-side packages on rebelfranka (`robot_side/deploy.sh`). It starts nothing.
 Limits live in `robot_side/fr3_twin_commander/config/commander.yaml`. Details are in `robot_side/fr3_twin_commander/README.md`.
 
@@ -129,7 +153,7 @@ The commander also brakes and disarms in these cases:
 - The robot deviates 0.1 rad from the commanded motion.
 - Joint states go stale.
 
-On rebelfranka the commands are the same as for move-then-confirm: the driver plus `commander.launch.py`. A dry run computes and checks everything but sends nothing.
+On rebelfranka the commands are the same as for move-then-confirm (`fr3twin start --mode follow [--live]`). A dry run computes and checks everything but sends nothing.
 
 These checks are software, not safety functions. The robot's own stop device, the Desk safety configuration and an
 operator watching the robot remain required. Not checked: obstacles other than the table (objects, the cameras on
@@ -242,6 +266,15 @@ Simulation choices (in `config/twin.yaml`):
   - The motion generator was tested numerically: acceleration ≤ 1 rad/s², no velocity jump when the target changes, an exact stop at the target, and TCP ≤ 0.1 m/s.
   - Arming and executing are refused unless the controller manager reports `fr3_arm_controller` as **active**. On 2026-11-25 it had failed to start because the robot was "User stopped", and its action server and topic still existed.
   - Not tested against the real `fr3_arm_controller`: its jazzy JTC (4.42) streaming behaviour is mimicked by the mock, including rejecting trajectories that do not end at rest.
+- Modes and `fr3twin` (2026-12-02), without the robot:
+  - The twin self-test against `mock_robot` passes on domain 77, including the new mode steps. Freedrive hides the target and
+    lights its button, arming is refused in freedrive, and Follow shows the target again on the arm.
+  - On rebelfranka, `fr3twin start --fake --bg` with ros2_control mock hardware (domain 77, localhost) works:
+    - it starts in idle;
+    - `fr3twin mode freedrive`, `follow` and `idle` each switch the real controller manager's controllers;
+    - a second `start` is refused;
+    - `fr3twin stop` shuts the stack down.
+  - Not yet run against the real robot.
 - Cameras (`fr3_cameras` on rebelfranka, 2026-11-26): wrist JPEG 30 Hz (~200 kB), RealSense color and aligned
   depth 30 Hz (compressed ~70 kB / ~100 kB). The published TF reproduces both calibrations exactly (0.0 mm), and
   Ctrl+C shuts it down cleanly. CPU (niced): RealSense ~32%, webcam ~3% (~12% while someone takes the raw image).
@@ -261,6 +294,7 @@ twin/                        config loader, ROS environment helper
 twin/commander_ui.py         target arm, target marker, commander panel (rclpy)
 twin/commander_selftest.py   scripted panel run (TWIN_COMMANDER_SELFTEST=1); with dry_run:=false use mock_robot only
 robot_side/fr3_twin_commander  ROS 2 package for rebelfranka: commander (plans + live follow), kinematics/planner/follow (shared with the twin), mock_robot, check
+robot_side/fr3_twin_bringup  ROS 2 package for rebelfranka: one-launch stack (driver, gripper, controllers, commander) + fr3twin script
 robot_side/fr3_foxglove      ROS 2 package for rebelfranka: fr3_viz + read-only foxglove_bridge launch
 robot_side/fr3_cameras       ROS 2 package for rebelfranka: wrist webcam + RealSense topics, calibration TF
 robot_side/deploy.sh         copy + build the robot-side packages in rebelfranka:~/fr3_ws

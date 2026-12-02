@@ -26,6 +26,16 @@ more than follow_max_jump (IK flip, slider click) is refused. The robot brakes a
 disarms when targets stop arriving (follow_timeout), on Stop / disarm / follow off, on stale
 joint states, and when the robot deviates from the commanded motion (tracking_tolerance).
 
+Modes (~/mode/<name>, Trigger): which arm controller the controller manager runs.
+  idle       no arm controller: libfranka control stops and the robot holds its position
+  follow     fr3_arm_controller: the only mode in which this node can arm, plan-execute or follow
+  freedrive  gravity_compensation_example_controller: zero torque, the arm is moved by hand
+A switch disarms first (braking a live follow). Except into idle, it is refused while the robot
+moves faster than mode_still_velocity, so a controller never takes over a moving arm. The mode
+is read back from the controller manager, so a switch made elsewhere shows up too. Mode
+switches work in a dry run as well: they choose who moves the arm (the twin or a hand), and
+do not send motions themselves.
+
 Interfaces (namespace ~ = /twin_commander):
   ~/goal     sensor_msgs/JointState        in   fr3_joint1..7 (+ optional fr3_finger_joint1, per finger, m)
   ~/plan     trajectory_msgs/JointTrajectory out (transient local) accepted plan; header.frame_id = goal id
@@ -33,6 +43,7 @@ Interfaces (namespace ~ = /twin_commander):
   ~/arm      std_srvs/SetBool; ~/execute, ~/stop  std_srvs/Trigger
   ~/follow   std_srvs/SetBool              live follow mode on / off (disarms)
   ~/follow_goal sensor_msgs/JointState     in   live target, same fields as ~/goal
+  ~/mode/<name> std_srvs/Trigger           switch mode (answers at once; the outcome is in ~/status)
 """
 
 from __future__ import annotations
@@ -91,6 +102,13 @@ class Commander(Node):
         self.follow_brake_acc = p("follow_brake_acc", 2.0).value
         self.follow_check_step = p("follow_check_step", 0.04).value
         self.follow_gripper_deadband = p("follow_gripper_deadband", 0.002).value
+        modes = p("modes", ["idle", "follow", "freedrive"]).value
+        controllers = p("mode_controllers", ["", "fr3_arm_controller", "gravity_compensation_example_controller"]).value
+        if len(modes) != len(controllers):
+            raise ValueError("modes and mode_controllers must have the same length")
+        self.mode_controllers = dict(zip(modes, controllers))   # "" = no arm controller
+        self.mode_still_velocity = p("mode_still_velocity", 0.05).value
+        self.mode_switch_timeout = p("mode_switch_timeout", 3.0).value
         defaults = Limits()
         self.limits = Limits(**{
             name: (tuple(p(name, list(value)).value) if isinstance(value, tuple) else p(name, value).value)
@@ -103,6 +121,7 @@ class Commander(Node):
         self.pairs = self_collision_pairs(srdf, [f"fr3_link{i}" for i in range(8)] + ["fr3_hand"])
 
         self.q = None
+        self.dq = None
         self.q_time = 0.0
         self.finger = None
         self.finger_time = 0.0
@@ -120,7 +139,11 @@ class Commander(Node):
         self.controller_state = None           # fr3_arm_controller's state from the controller manager
         self.controller_time = 0.0
         self._cm_pending = False
-        self.follow = False                    # live follow mode (state "following" once armed in it)
+        self.controller_states: dict = {}      # name -> state, from the controller manager
+        self.mode = None                       # from the controller manager: a key of mode_controllers
+        self.mode_switching = None             # mode being switched to
+        self.mode_switch_time = 0.0
+        self.follow = False                   # live follow mode (state "following" once armed in it)
         self.follow_target = None              # newest (q, finger, received) from the twin
         self.follow_seen = None                # newest target already processed
         self.follow_raw = None                 # last target accepted (before stepping)
@@ -139,13 +162,17 @@ class Commander(Node):
             self.arm_client = ActionClient(self, FollowJointTrajectory, self.arm_action)
             self.gripper_client = ActionClient(self, GripperCommand, self.gripper_action)
             self.traj_pub = self.create_publisher(JointTrajectory, self.follow_topic, 10)
-            # The action server and topic exist as soon as the controller is loaded, even when it
-            # failed to activate (e.g. robot "User stopped"): ask the controller manager instead.
-            from controller_manager_msgs.srv import ListControllers
+        # The action server and topic exist as soon as the controller is loaded, even when it
+        # failed to activate (e.g. robot "User stopped"): ask the controller manager instead.
+        # Polled in a dry run too, for the mode.
+        from controller_manager_msgs.srv import ListControllers, SwitchController
 
-            self._list_controllers = ListControllers
-            self.cm_client = self.create_client(ListControllers, f"{self.controller_manager}/list_controllers")
-            self.create_timer(1.0, self._poll_controller)
+        self._list_controllers, self._switch_controller = ListControllers, SwitchController
+        self.cm_client = self.create_client(ListControllers, f"{self.controller_manager}/list_controllers")
+        self.switch_client = self.create_client(SwitchController, f"{self.controller_manager}/switch_controller")
+        self.create_timer(1.0, self._poll_controller)
+        for mode in self.mode_controllers:
+            self.create_service(Trigger, f"~/mode/{mode}", lambda req, res, mode=mode: self._on_mode(mode, res))
 
         for topic in topics:
             self.create_subscription(JointState, topic, self._on_joints, 10)
@@ -170,6 +197,9 @@ class Commander(Node):
         if all(j in pos for j in ARM_JOINTS):
             self.q = np.array([pos[j] for j in ARM_JOINTS])
             self.q_time = now
+            if len(msg.velocity) == len(msg.name):
+                vel = dict(zip(msg.name, msg.velocity))
+                self.dq = np.array([vel[j] for j in ARM_JOINTS])
         if FINGER_JOINT in pos:
             self.finger = float(pos[FINGER_JOINT])
             self.finger_time = now
@@ -276,10 +306,20 @@ class Commander(Node):
         self._set_message(res.message)
         return res
 
+    def _wrong_mode(self) -> bool:
+        """Known to be in another mode than follow (a dry run without a driver has no mode)."""
+        return self.mode is not None and self.mode != "follow" and time.monotonic() - self.controller_time < 3.0
+
     def _controller_active(self) -> bool:
+        if self._wrong_mode() or self.mode_switching is not None:
+            return False
         return self.dry_run or (self.controller_state == "active" and time.monotonic() - self.controller_time < 3.0)
 
     def _controller_problem(self) -> str:
+        if self.mode_switching is not None:
+            return f"switching to {self.mode_switching} mode"
+        if self._wrong_mode():
+            return f"the robot is in {self.mode} mode: switch to follow to move it from the twin"
         if self.controller_state is None or time.monotonic() - self.controller_time > 3.0:
             return f"no answer from {self.controller_manager} (is franka_ros2 running?)"
         return (f"{self.controller_name} is {self.controller_state}, not active. Release the robot's stop button "
@@ -297,12 +337,79 @@ class Commander(Node):
         if result is None:
             return
         states = {c.name: c.state for c in result.controller}
+        self.controller_states = states
         state = states.get(self.controller_name, "not loaded")
-        if state != self.controller_state and self.controller_state is not None:
+        if (state != self.controller_state and "active" in (state, self.controller_state)
+                and self.controller_state is not None and self.mode_switching is None):
             self._set_message(f"{self.controller_name}: {self.controller_state} -> {state}", warn=state != "active")
         self.controller_state, self.controller_time = state, time.monotonic()
         if state != "active" and self.state in ("executing", "following"):
             self._fault(f"{self.controller_name} became {state}")
+        if self.mode_switching is None:
+            self._update_mode(states)
+
+    def _update_mode(self, states: dict) -> None:
+        active = [m for m, c in self.mode_controllers.items() if c and states.get(c) == "active"]
+        mode = active[0] if len(active) == 1 else "idle" if not active else "+".join(active)
+        if mode != self.mode:
+            was, self.mode = self.mode, mode
+            if was is not None:
+                self._set_message(f"mode: {was} -> {mode}")
+            else:
+                self._publish_status()
+
+    # ------------------------------------------------------------------ modes
+    def _on_mode(self, mode: str, res: Trigger.Response) -> Trigger.Response:
+        res.success, res.message = self._switch_mode(mode)
+        self._set_message(res.message, warn=not res.success)
+        return res
+
+    def _switch_mode(self, mode: str) -> tuple[bool, str]:
+        if self.mode_switching is not None:
+            return False, f"already switching to {self.mode_switching}"
+        if not self.switch_client.service_is_ready() or self.mode is None:
+            return False, f"mode {mode}: no answer from {self.controller_manager} (is the robot stack running?)"
+        if mode == self.mode:
+            return True, f"already in {mode} mode"
+        if self.state != "disarmed":
+            self._cancel(f"disarmed to switch to {mode}")  # brakes a live follow
+        if mode != "idle":
+            # A controller must never take over a moving arm (the JTC would snap it to a stop).
+            # Idle is always allowed: it is a stop.
+            if self._state_age() > self.state_timeout or self.dq is None:
+                return False, f"mode {mode}: no fresh joint states with velocities"
+            speed = float(np.max(np.abs(self.dq)))
+            if speed > self.mode_still_velocity:
+                return False, f"mode {mode}: the robot moves ({speed:.2f} rad/s); switch again once it stands still"
+        target = self.mode_controllers[mode]
+        # One atomic switch. STRICT refuses to deactivate a controller that is not active, so
+        # list only the active ones.
+        req = self._switch_controller.Request()
+        req.activate_controllers = [target] if target else []
+        req.deactivate_controllers = [c for c in self.mode_controllers.values()
+                                      if c and c != target and self.controller_states.get(c) == "active"]
+        req.strictness = self._switch_controller.Request.STRICT
+        req.timeout = _duration(self.mode_switch_timeout)
+        self.mode_switching, self.mode_switch_time = mode, time.monotonic()
+        self.switch_client.call_async(req).add_done_callback(lambda f: self._on_switched(f, mode))
+        return True, f"switching to {mode} mode"
+
+    def _on_switched(self, future, mode: str) -> None:
+        if self.mode_switching != mode:  # timed out meanwhile (see _monitor)
+            return
+        self.mode_switching = None
+        result = future.result()
+        if result is None or not result.ok:
+            why = getattr(result, "message", "") if result is not None else "no answer"
+            self._set_message(f"switch to {mode} mode FAILED{': ' + why if why else ''} "
+                              "(see the ros2_control_node output)", warn=True)
+        else:
+            was, self.mode = self.mode, mode
+            # Expected change: do not report it again as a controller state change.
+            self.controller_state = "active" if self.mode_controllers[mode] == self.controller_name else "inactive"
+            self._set_message(f"mode: {was} -> {mode}")
+        self._cm_pending = False
+        self._poll_controller()
 
     def _can_execute(self) -> tuple[bool, str]:
         if self.follow:
@@ -396,6 +503,9 @@ class Commander(Node):
 
     def _monitor(self) -> None:
         now = time.monotonic()
+        if self.mode_switching is not None and now - self.mode_switch_time > self.mode_switch_timeout + 2.0:
+            mode, self.mode_switching = self.mode_switching, None
+            self._set_message(f"switch to {mode} mode: no answer from {self.controller_manager}", warn=True)
         if self.state in ("armed", "following") and now - self.last_activity > self.arm_timeout:
             self._cancel(f"disarmed after {self.arm_timeout:.0f} s without activity")
         if self.state == "following":
@@ -598,6 +708,9 @@ class Commander(Node):
             "follow": self.follow,
             "follow_blocked": self.follow_blocked,
             "follow_sent": self.follow_sent,
+            "mode": self.mode,
+            "modes": list(self.mode_controllers),
+            "mode_switching": self.mode_switching,
             "limits": {"max_joint_speed": self.limits.max_joint_speed, "max_tcp_speed": self.limits.max_tcp_speed},
         }
         self.status_pub.publish(String(data=json.dumps(status)))
