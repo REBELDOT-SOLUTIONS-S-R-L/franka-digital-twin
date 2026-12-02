@@ -85,8 +85,10 @@ class SelfTest:
         self._check(ok, f"plan accepted by the commander: {last}")
         if not ok:
             return
+        yield
         n = len(c.path.GetPointsAttr().Get() or [])
-        self._check(n > 2, f"planned TCP path drawn ({n} points)")
+        shown = UsdGeom.Imageable(c.path.GetPrim()).ComputeVisibility() != UsdGeom.Tokens.invisible
+        self._check(n > 2 and shown, f"planned TCP path drawn and shown ({n} points)")
         c.panel.loop_model.set_value(True)
         c.preview()
         dur = last["duration"]
@@ -165,6 +167,8 @@ class SelfTest:
         yield
         self._check(ok and c.panel.sec_follow.visible and not c.panel.sec_plan.visible and visible(1) and not visible(0),
                     "Follow: live follow on, follow controls shown, gripper target shown, target arm hidden (on the robot)")
+        path_shown = UsdGeom.Imageable(c.path.GetPrim()).ComputeVisibility() != UsdGeom.Tokens.invisible
+        self._check(not path_shown, "Follow: the planned path from Plan mode is hidden")
         c.move_marker_by([0.0, 0.0, 0.03])  # moved before starting: starting must not move the robot there
         yield
         yield

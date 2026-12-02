@@ -646,7 +646,10 @@ class TwinCommander:
         self.ik_error = (0.0, 0.0)
 
     def _update_path(self, plan) -> None:
+        """Green TCP path of the accepted plan: shown only in Plan mode while that plan is valid.
+        The prim is hidden as well as emptied (the renderer can keep drawing an emptied curve)."""
         key = None if plan is None else plan.header.frame_id
+        self._show(self.path.GetPath().pathString, plan is not None)
         if self._path_key == key:
             return
         self._path_key = key
