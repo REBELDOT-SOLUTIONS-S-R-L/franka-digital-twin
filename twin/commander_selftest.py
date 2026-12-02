@@ -12,6 +12,7 @@ import os
 import time
 
 import numpy as np
+import omni.usd
 from pxr import Usd, UsdGeom
 
 from twin.commander_ui import FLIP
@@ -238,6 +239,48 @@ class SelfTest:
         err = float(np.max(np.abs(c.q_target - link.q_real)))
         self._check(ok and visible(0) and visible(1) and err < 1e-3 and c.panel.sec_plan.visible,
                     f"Plan: targets shown again on the robot ({err:.4f} rad): {link.status.get('message')}")
+        # Scene objects: a fixed box (static collider), a movable sphere that drops onto the table,
+        # save / load of the layout (to a temporary file, not config/objects.yaml).
+        import tempfile
+
+        import omni.kit.app
+        from pxr import UsdPhysics
+
+        from twin.scene_objects import ROOT
+
+        objs = c.objects
+        objs.delete_all()
+        c.add_object("box", True)
+        box = objs.paths()[-1]
+        prim = c.stage.GetPrimAtPath(box)
+        top = c.world_T_base[2, 3]
+        z = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()[2]
+        self._check(prim.HasAPI(UsdPhysics.CollisionAPI) and not prim.HasAPI(UsdPhysics.RigidBodyAPI) and abs(z - top - 0.03) < 0.003,
+                    f"+ Box (fixed): static collider on the table (centre {(z - top) * 1000:.0f} mm above the top), selected: "
+                    f"{box in omni.usd.get_context().get_selection().get_selected_prim_paths()}")
+        drop = (c.world_T_base @ np.array([0.28, 0.20, 0.15, 1.0]))[:3]
+        sphere = objs.add("sphere", False, translate=drop)
+        yield from self._wait(lambda: False, 2.0)
+        sp = c.stage.GetPrimAtPath(sphere)
+        z = UsdGeom.Xformable(sp).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()[2]
+        self._check(sp.HasAPI(UsdPhysics.RigidBodyAPI) and abs(z - top - 0.04) < 0.005,
+                    f"movable sphere fell 11 cm and rests on the table (centre {(z - top) * 1000:.0f} mm above the top)")
+        saved_file = objs.layout_file
+        objs.layout_file = os.path.join(tempfile.mkdtemp(), "objects.yaml")
+        n_saved = objs.save()
+        objs.delete_all()
+        n_loaded = objs.load()
+        self._check(n_saved == 2 and n_loaded == 2 and len(objs.paths()) == 2,
+                    f"layout saved ({n_saved}) and loaded back ({n_loaded}): {[p.rsplit('/', 1)[-1] for p in objs.paths()]}")
+        objs.layout_file = saved_file
+        omni.usd.get_context().get_selection().set_selected_prim_paths([objs.paths()[0]], True)
+        c.delete_selected_objects()
+        self._check(len(objs.paths()) == 1, f"Delete selected removes only the selected object: {objs.paths()}")
+        objs.delete_all()
+        self._check(not objs.paths() and c.stage.GetPrimAtPath(ROOT), "Delete all empties /World/objects")
+        if not c.settings.get("/app/window/hideUi") and os.environ.get("TWIN_EXPECT_PHYSICS_UI"):
+            enabled = omni.kit.app.get_app().get_extension_manager().is_extension_enabled("omni.physx.ui")
+            self._check(enabled, "physics authoring UI (omni.physx.ui: Add > Physics menus) is enabled")
         # Picture: an offset, planned target next to the mirrored arm.
         c.sync_to_robot()
         c.move_marker_by([0.05, 0.30, -0.10])

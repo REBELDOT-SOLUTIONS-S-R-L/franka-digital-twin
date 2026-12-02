@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
 from collections import deque
 
@@ -309,6 +310,7 @@ class TwinCommander:
 
     def __init__(self, stage, cfg: dict, usd_path: str, world_T_base: np.ndarray, urdf_path: str, q_init: np.ndarray):
         from twin.panel import Panel
+        from twin.scene_objects import SceneObjects
 
         c = cfg["commander"]
         self.stage, self.world_T_base = stage, world_T_base
@@ -360,7 +362,12 @@ class TwinCommander:
         self.settings.set(f"/persistent{SNAP}/conformUpAxis", "Z")
         self.settings.set("/app/transform/operation", "move")
         ctx.get_selection().set_selected_prim_paths([c["gripper_prim"]], True)
+        project = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.objects = SceneObjects(stage, world_T_base, os.path.join(project, "config", "objects.yaml"))
+        n = self.objects.load()
         self.panel = Panel(self)
+        if n:
+            self.link.note(f"loaded {n} scene objects from config/objects.yaml")
         self.set_snap("Snap off")
 
     # -------------------------------------------------------------- modes
@@ -516,6 +523,24 @@ class TwinCommander:
 
     def gripper_cmd(self, close: bool) -> None:
         self.link.call(self.link.gripper_cli["close" if close else "open"], Trigger.Request(), "gripper")
+
+    # -------------------------------------------------------------- scene objects
+    def add_object(self, shape: str, fixed: bool) -> None:
+        path = self.objects.add(shape, fixed)
+        omni.usd.get_context().get_selection().set_selected_prim_paths([path], True)  # ready to move (W)
+        self.link.note(f"added {path.rsplit('/', 1)[-1]} ({'fixed' if fixed else 'movable'})")
+
+    def delete_selected_objects(self) -> None:
+        sel = omni.usd.get_context().get_selection().get_selected_prim_paths()
+        n = self.objects.delete(sel)
+        self.link.note(f"deleted {n} object(s)" if n else "select objects under /World/objects to delete them")
+
+    def delete_all_objects(self) -> None:
+        self.link.note(f"deleted {self.objects.delete_all()} object(s)")
+
+    def save_objects(self) -> None:
+        n = self.objects.save()
+        self.link.note(f"saved {n} objects to config/objects.yaml (loaded at startup)")
 
     def stop(self) -> None:
         self._arm_countdown, self.confirm_until = None, None

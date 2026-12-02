@@ -117,6 +117,16 @@ The *FR3 Twin* panel is docked right of the viewport. Its parts, top to bottom:
   or by STOP, appears in the panel. A refused switch (for example, the arm is moving) falls back after a few seconds,
   and the reason is in the log.
 - **STOP** brakes and disarms in every mode. In Freedrive it also switches to Monitor, so the arm holds still.
+- **Scene objects** (every mode):
+  - *+ Box*, *+ Cylinder* and *+ Sphere* put an object with a collider on the table in front of the robot, already selected.
+    Move it with W, rotate with E, scale with R.
+  - *Fixed in place* (default) makes it a static collider that the simulated arm can neither push nor pass through.
+    Unchecked, it is a 0.2 kg rigid body that falls and can be pushed.
+  - *Delete selected* and *Delete all* remove objects. *Save layout* writes `config/objects.yaml`, which loads at startup.
+  - Isaac Sim's own menus work too: *Create > Shape*, then right-click > *Add > Physics > Collider*, or *Rigid Body with
+    Colliders Preset*. The twin now loads Isaac Sim's physics UI (`omni.physx.bundle`) whenever a window or stream is shown.
+    Objects made this way are not saved by *Save layout*.
+  - The commander's own checks (Plan, Follow) still only know the table, not these objects.
 - **Message log:** the last six messages, newest first, with refusals highlighted.
 
 ## Moving the real robot: move, then confirm
@@ -327,7 +337,8 @@ scripts/generate_urdf.sh     franka_description xacro -> assets/fr3/fr3.urdf + m
 scripts/build_robot_usd.py   URDF -> assets/fr3/fr3.usd (+ configuration/), drives, masses
 twin/                        config loader, ROS environment helper
 twin/commander_ui.py         target arm, target marker, commander link, panel modes and actions (rclpy)
-twin/panel.py                the "FR3 Twin" panel's widgets (header, mode tabs, per-mode controls, message log)
+twin/panel.py                the "FR3 Twin" panel's widgets (header, mode tabs, per-mode controls, scene objects, message log)
+twin/scene_objects.py        boxes / cylinders / spheres with colliders under /World/objects; layout in config/objects.yaml
 twin/commander_selftest.py   scripted panel run (TWIN_COMMANDER_SELFTEST=1); with dry_run:=false use mock_robot only
 robot_side/fr3_twin_commander  ROS 2 package for rebelfranka: commander (plans + live follow), kinematics/planner/follow (shared with the twin), mock_robot, check
 robot_side/fr3_twin_bringup  ROS 2 package for rebelfranka: one-launch stack (driver, gripper, controllers, commander) + fr3twin script

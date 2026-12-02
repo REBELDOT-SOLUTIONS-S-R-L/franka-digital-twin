@@ -64,6 +64,12 @@ simulation_app.update()
 if not simulation_app.app.get_extension_manager().is_extension_enabled("isaacsim.ros2.bridge"):
     sys.exit("isaacsim.ros2.bridge failed to load; see the Kit log above.")
 
+if not args.headless:
+    # Physics authoring UI (Add > Physics > Collider / Rigid Body, physics property panels):
+    # part of the full Isaac Sim app, not of the Python experience SimulationApp starts.
+    enable_extension("omni.physx.bundle")
+    simulation_app.update()
+
 import omni.graph.core as og  # noqa: E402
 from isaacsim.core.api import World  # noqa: E402
 from isaacsim.core.api.objects import FixedCuboid, GroundPlane  # noqa: E402

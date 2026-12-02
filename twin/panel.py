@@ -126,6 +126,23 @@ class Panel:
                         ui.Button("Open", clicked_fn=lambda: c.gripper_cmd(False))
                         ui.Button("Close (grasp)", clicked_fn=lambda: c.gripper_cmd(True))
 
+                    # scene objects (every mode)
+                    with ui.CollapsableFrame("Scene objects", height=0):
+                        with ui.VStack(spacing=4, height=0):
+                            self.fixed_model = ui.SimpleBoolModel(True)
+                            with ui.HStack(height=28, spacing=4):
+                                for shape in ("box", "cylinder", "sphere"):
+                                    ui.Button(f"+ {shape.capitalize()}",
+                                              clicked_fn=lambda s=shape: c.add_object(s, self.fixed_model.as_bool))
+                                with ui.HStack(width=110):
+                                    ui.CheckBox(self.fixed_model, width=20)
+                                    ui.Label("Fixed in place")
+                            with ui.HStack(height=26, spacing=4):
+                                ui.Button("Delete selected", clicked_fn=c.delete_selected_objects)
+                                ui.Button("Delete all", clicked_fn=c.delete_all_objects)
+                                ui.Button("Save layout", clicked_fn=c.save_objects)
+                            self.lbl_objects = ui.Label("", word_wrap=True, style={"color": TEXT_DIM})
+
                     # message log, newest first
                     with ui.CollapsableFrame("Messages", height=0):
                         with ui.VStack(spacing=2, height=0):
@@ -233,6 +250,10 @@ class Panel:
         else:
             self._bar(0.0)
             self.lbl_activity.text = ""
+
+        n = len(c.objects.paths())
+        self.lbl_objects.text = (f"{n} object(s). Select one and move it with W (rotate E, scale R). Fixed objects "
+                                 "cannot be pushed; movable ones are rigid bodies.")
 
         for label, entry in zip(self.log_labels, list(reversed(link.log)) + [None] * 6):
             label.text = "" if entry is None else f"{entry[0]}  {entry[1]}"
