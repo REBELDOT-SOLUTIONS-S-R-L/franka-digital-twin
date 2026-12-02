@@ -217,6 +217,10 @@ class Panel:
             self._style(self.lbl_conn, "conn", {"color": TEXT_WARN})
             self.badge.visible = False
             self.lbl_badge_hint.text = "Start it on rebelfranka: fr3twin start"
+        sim = c.sim_state()
+        if sim != "playing":
+            self.lbl_badge_hint.text = (f"The simulation is {sim}: press Play in the toolbar left of the viewport. "
+                                        + self.lbl_badge_hint.text).strip()
         self.lbl_badge_hint.visible = bool(self.lbl_badge_hint.text)
         age = now - link.q_time if link.q_real is not None else None
         if age is None:
@@ -354,8 +358,10 @@ class Panel:
         depth = h.contact()
         if h.error is None:
             self._bar(0.0)
-            self.lbl_activity.text = "No joint states from the robot"
-            self.lbl_contact.text = ""
+            sim = c.sim_state()
+            self.lbl_activity.text = (f"Simulation {sim}: press Play" if sim != "playing"
+                                      else "No joint states from the robot")
+            self.lbl_contact.text = "Nothing is sent to the robot: its spring is off (plain freedrive)."
         elif depth > 0.0:
             self._bar(min(1.0, depth / 0.1), color=0xFF3030C0)
             self.lbl_activity.text = f"Contact: {c.contact_mm:.0f} mm / {math.degrees(depth):.1f} deg into an object"

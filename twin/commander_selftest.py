@@ -301,6 +301,18 @@ class SelfTest:
         e = c.haptic_error()
         self._check(ok and float(np.max(np.abs(e))) < 0.005 and c.panel.lbl_activity.text == "Free",
                     f"box removed: the sim arm rejoins the robot ({float(np.max(np.abs(e))):.4f} rad), panel 'Free'")
+        # The timeline's Stop destroys the arm's physics handle: the twin must not crash, must say so,
+        # and must recover on Play.
+        import omni.timeline
+
+        timeline = omni.timeline.get_timeline_interface()
+        timeline.stop()
+        yield from self._wait(lambda: False, 1.0)
+        self._check(c.haptic.error is None and "stopped" in c.panel.lbl_activity.text.lower(),
+                    f"timeline stopped in Haptic: nothing sent, panel '{c.panel.lbl_activity.text}'")
+        timeline.play()
+        ok = yield from self._wait(lambda: c.haptic.error is not None and c.sim_joints() is not None, 5.0)
+        self._check(ok, "Play again: the arm's physics handle is re-initialized and haptic data flows again")
         c.stop()
         ok = yield from self._wait(lambda: link.mode() == "idle" and c.ui_mode == "monitor", 8.0)
         self._check(ok, f"STOP in Haptic switches to Monitor: {link.status.get('message')}")

@@ -276,11 +276,24 @@ for i, name in enumerate(names):
 robot.set_joint_positions(q0)
 robot.set_joint_velocities(np.zeros(len(names)))
 robot.apply_action(ArticulationAction(joint_positions=q0))
+arm_index = [names.index(f"fr3_joint{i}") for i in range(1, 8)]
+
+
+def sim_joints():
+    """The simulated (mirrored) arm's joints, or None while its physics handle is invalid."""
+    q = robot.get_joint_positions()
+    return None if q is None else np.asarray(q)[arm_index]
+
+
+def sim_targets():
+    """Where the arm's drives are told to go: the real arm, as the mirror last received it."""
+    action = robot.get_applied_action()
+    return None if action is None or action.joint_positions is None else np.asarray(action.joint_positions)[arm_index]
+
+
 if commander is not None:
-    arm_index = [names.index(f"fr3_joint{i}") for i in range(1, 8)]
-    commander.sim_joints = lambda: robot.get_joint_positions()[arm_index]  # the simulated (mirrored) arm
-    # ...and where its drives are told to go: the real arm, as the mirror last received it
-    commander.sim_targets = lambda: robot.get_applied_action().joint_positions[arm_index]
+    commander.sim_joints, commander.sim_targets = sim_joints, sim_targets
+    commander.sim_state = lambda: "playing" if world.is_playing() else ("paused" if world.is_stopped() is False else "stopped")
 
 from isaacsim.core.utils.viewports import set_camera_view  # noqa: E402
 
@@ -311,10 +324,24 @@ if commander is not None and os.environ.get("TWIN_COMMANDER_SELFTEST"):
 
 world.play()
 wall0, sim0 = time.monotonic(), world.current_time
+import traceback  # noqa: E402
+
+update_errors = set()
 while simulation_app.is_running():
     world.step(render=True)
+    # The timeline's Stop button destroys the articulation's physics handle, and Play does not
+    # restore it: re-initialize, or reading the simulated arm returns None.
+    if world.is_playing() and not robot._articulation_view.is_physics_handle_valid():
+        robot.initialize()
+        print("[twin] simulation restarted: robot physics handle re-initialized", flush=True)
     if commander is not None:
-        commander.update()
+        try:
+            commander.update()
+        except Exception as e:  # a panel bug must not take the twin down; log each kind once
+            key = (type(e).__name__, str(e))
+            if key not in update_errors:
+                update_errors.add(key)
+                carb.log_error("[twin] panel update failed:\n" + traceback.format_exc())
         if selftest is not None:
             selftest.step()
     ahead = (world.current_time - sim0) - (time.monotonic() - wall0)

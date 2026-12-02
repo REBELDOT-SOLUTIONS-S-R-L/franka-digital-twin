@@ -340,6 +340,7 @@ class TwinCommander:
         self.haptic = HapticLink(self.link.node)
         self.sim_joints = None           # set by twin_sim: () -> simulated arm joints (7)
         self.sim_targets = None          # set by twin_sim: () -> their drive targets (the mirrored real arm)
+        self.sim_state = lambda: "playing"  # set by twin_sim: "playing" | "paused" | "stopped"
         self.contact_mm = 0.0            # TCP distance between the sim arm and the real arm
         self.goal_id, self.goal_count, self.planned_finger = "", 0, None
         self.planning_since = None
@@ -612,18 +613,22 @@ class TwinCommander:
         network lag and the frame timing cancel; only the drives' small tracking error remains."""
         if self.sim_joints is None or self.link.q_real is None or time.monotonic() - self.link.q_time > 0.5:
             return None
-        target = None
-        if self.sim_targets is not None:
-            target = self.sim_targets()
+        if self.sim_state() != "playing":
+            return None  # no physics: send nothing, the robot's spring fades out
+        q_sim = self.sim_joints()
+        if q_sim is None:
+            return None
+        target = self.sim_targets() if self.sim_targets is not None else None
         if target is None or not np.all(np.isfinite(target)):
             target = self.link.q_real
-        return np.asarray(self.sim_joints(), float) - np.asarray(target, float)
+        return np.asarray(q_sim, float) - np.asarray(target, float)
 
     def _update_haptic(self) -> None:
         if self.ui_mode != "haptic":
             return
         e = self.haptic_error()
         if e is None:
+            self.haptic.error = None  # nothing sent: the panel shows why, the robot's spring fades out
             return
         self.haptic.send(e)
         q_sim = np.asarray(self.sim_joints(), float)
