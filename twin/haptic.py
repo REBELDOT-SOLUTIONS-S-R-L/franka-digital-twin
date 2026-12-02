@@ -25,6 +25,7 @@ NS = "/fr3_haptic_controller"
 K_BASE = 100.0       # N*m/rad, joints 1-4 at scale 1 (the controller's k_gains[0]; shown next to the slider)
 DEADBAND = 0.01      # rad, as the controller's
 MAX_ERROR = 0.35     # rad: the controller turns the spring off beyond this
+MAX_TORQUE = 20.0    # N*m, the controller's max_torque on joints 1-4 (full torque bar)
 LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
 

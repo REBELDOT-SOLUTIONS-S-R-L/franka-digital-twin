@@ -21,8 +21,6 @@ HELP = {
     "follow": "Start following, then drag the orange gripper: the robot follows it. The orange arm only "
               "appears while the robot lags behind, and turns red when a target is refused.",
     "freedrive": "Move the arm by hand; the twin mirrors it. STOP makes the arm hold still (Monitor).",
-    "haptic": "Move the arm by hand. Where a scene object blocks the simulated arm, the robot pushes back. "
-              "Add fixed objects below (Scene objects). STOP makes the arm hold still (Monitor).",
 }
 
 
@@ -122,14 +120,14 @@ class Panel:
                     # Haptic
                     self.sec_haptic = ui.VStack(spacing=6, height=0)
                     with self.sec_haptic:
-                        with ui.HStack(height=24):
+                        with ui.HStack(height=24, spacing=8):
                             ui.Label("Stiffness", width=70)
-                            self.stiff_slider = ui.FloatSlider(min=0.0, max=400.0, format="%.0f %%")
+                            self.stiff_slider = ui.FloatSlider(min=0.0, max=400.0, width=ui.Fraction(1), format="%.0f %%")
                             self.stiff_slider.model.set_value(100.0)
                             self.stiff_slider.model.add_value_changed_fn(lambda m: c.set_stiffness(m.as_float / 100.0))
-                        self.lbl_stiff = ui.Label("", style={"color": TEXT_DIM})
-                        self.lbl_contact = ui.Label("", word_wrap=True)
-                        self.lbl_spring = ui.Label("", word_wrap=True, style={"color": TEXT_DIM})
+                            self.lbl_stiff = ui.Label("", width=110)
+                        self.lbl_contact = ui.Label("")
+                        self.lbl_spring = ui.Label("", word_wrap=True, style={"color": TEXT_WARN})
 
                     # gripper (Monitor, Freedrive, Haptic)
                     self.sec_gripper = ui.HStack(height=30, spacing=6)
@@ -153,7 +151,6 @@ class Panel:
                                 ui.Button("Delete selected", clicked_fn=c.delete_selected_objects)
                                 ui.Button("Delete all", clicked_fn=c.delete_all_objects)
                                 ui.Button("Save layout", clicked_fn=c.save_objects)
-                            self.lbl_objects = ui.Label("", word_wrap=True, style={"color": TEXT_DIM})
 
                     # message log, newest first
                     with ui.CollapsableFrame("Messages", height=0):
@@ -237,6 +234,7 @@ class Panel:
             self._style(b, f"tab-{m}", {"Button": {"background_color": color}})
             b.enabled = connected
         self.lbl_help.text = HELP.get(mode, "") + ("" if actual in (None, mode) else "  (switching...)")
+        self.lbl_help.visible = bool(self.lbl_help.text)
 
         # which sections this mode shows
         self.sec_target.visible = self.sec_joints.visible = mode in ("plan", "follow")
@@ -266,10 +264,6 @@ class Panel:
         else:
             self._bar(0.0)
             self.lbl_activity.text = ""
-
-        n = len(c.objects.paths())
-        self.lbl_objects.text = (f"{n} object(s). Select one and move it with W (rotate E, scale R). Fixed objects "
-                                 "cannot be pushed; movable ones are rigid bodies.")
 
         for label, entry in zip(self.log_labels, list(reversed(link.log)) + [None] * 6):
             label.text = "" if entry is None else f"{entry[0]}  {entry[1]}"
@@ -351,35 +345,40 @@ class Panel:
             self._style(self.lbl_follow, "lbl-follow", {"color": TEXT_DIM})
 
     def _refresh_haptic(self) -> None:
-        from twin.haptic import K_BASE, MAX_ERROR
+        from twin.haptic import K_BASE, MAX_ERROR, MAX_TORQUE
 
         c, h = self.c, self.c.haptic
-        self.lbl_stiff.text = f"{K_BASE * h.scale:.0f} N*m/rad on joints 1-4 (100 % = soft, the default)"
+        self.lbl_stiff.text = f"{K_BASE * h.scale:.0f} N*m/rad"
+        alive = c.status_ui_mode() == "haptic" and h.controller_alive()
+        st = h.status if alive else None
+        sim = c.sim_state()
+
+        # the bar is the robot's torque (largest joint), out of the joints 1-4 limit
+        if sim != "playing":
+            self._bar(0.0)
+            self.lbl_activity.text = f"Simulation {sim}: press Play"
+        elif st is None:
+            self._bar(0.0)
+            self.lbl_activity.text = "Torque -"
+        else:
+            self._bar(min(1.0, st["max_tau"] / MAX_TORQUE), color=0xFF3030C0)
+            self.lbl_activity.text = f"Torque {st['max_tau']:.1f} N*m"
+
         depth = h.contact()
-        if h.error is None:
-            self._bar(0.0)
-            sim = c.sim_state()
-            self.lbl_activity.text = (f"Simulation {sim}: press Play" if sim != "playing"
-                                      else "No joint states from the robot")
-            self.lbl_contact.text = "Nothing is sent to the robot: its spring is off (plain freedrive)."
-        elif depth > 0.0:
-            self._bar(min(1.0, depth / 0.1), color=0xFF3030C0)
-            self.lbl_activity.text = f"Contact: {c.contact_mm:.0f} mm / {math.degrees(depth):.1f} deg into an object"
-            self.lbl_contact.text = "The simulated arm is blocked: the robot pushes back toward it."
-        else:
-            self._bar(0.0)
-            self.lbl_activity.text = "Free"
-            self.lbl_contact.text = "No contact: the arm moves freely."
+        self.lbl_contact.text = ("" if h.error is None else
+                                 f"Contact: {c.contact_mm:.0f} mm / {math.degrees(depth):.1f} deg" if depth > 0.0 else "Free")
+
+        # only when the spring is off for a reason
         if c.status_ui_mode() != "haptic":
-            self.lbl_spring.text = "Robot is switching to haptic mode..."
+            warn = "Robot is switching to haptic mode..."
         elif not h.controller_alive():
-            self.lbl_spring.text = "No status from fr3_haptic_controller on the robot."
+            warn = "No status from fr3_haptic_controller on the robot."
+        elif st["guard"]:
+            warn = f"Spring off: the sim and the robot differ by {st['max_error']:.2f} rad (> {MAX_ERROR}). Move out of the object or remove it."
+        elif not st["fresh"]:
+            warn = "Spring off: the robot gets no data from the twin."
         else:
-            st = h.status
-            if st["guard"]:
-                why = f"spring OFF: the sim and the robot differ by {st['max_error']:.2f} rad (> {MAX_ERROR}). Move the arm out of the object or remove it."
-            elif not st["fresh"]:
-                why = "spring OFF: the robot gets no data from the twin."
-            else:
-                why = f"spring {st['gain'] * 100:.0f} %"
-            self.lbl_spring.text = f"Robot: {why}  |  torque {st['max_tau']:.1f} N*m"
+            warn = ""
+        self.lbl_spring.text = warn
+        self.lbl_spring.visible = bool(warn)
+        self.lbl_contact.visible = bool(self.lbl_contact.text)

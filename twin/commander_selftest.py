@@ -280,9 +280,10 @@ class SelfTest:
         self._check("/World/gripper_target" not in omni.usd.get_context().get_selection().get_selected_prim_paths(),
                     "the hidden gripper target is deselected (no stray move gizmo)")
         self._check(ok and c.panel.sec_haptic.visible and not visible(0) and not visible(1) and st.get("fresh")
-                    and st.get("max_error", 0) > 0.02 and "Contact" in c.panel.lbl_activity.text,
+                    and st.get("max_error", 0) > 0.02 and c.panel.lbl_contact.text.startswith("Contact")
+                    and c.panel.lbl_activity.text.startswith("Torque") and not c.panel.lbl_help.visible,
                     f"Haptic: robot mode haptic, the controller receives the error ({st.get('max_error', 0):.3f} rad, "
-                    f"torque {st.get('max_tau', 0):.1f} N*m), panel '{c.panel.lbl_activity.text}'")
+                    f"torque {st.get('max_tau', 0):.1f} N*m), bar '{c.panel.lbl_activity.text}', '{c.panel.lbl_contact.text}'")
         if os.environ.get("TWIN_UI_SCREENSHOT_HAPTIC"):  # whole window in contact (UI drawn only with --livestream)
             yield from self._wait(lambda: False, 0.8)
             import omni.renderer_capture
@@ -293,13 +294,14 @@ class SelfTest:
                 yield
         c.panel.stiff_slider.model.set_value(200.0)
         ok = yield from self._wait(lambda: abs((c.haptic.status or {}).get("scale", 0) - 2.0) < 1e-6, 3.0)
-        self._check(ok and "200" in c.panel.lbl_stiff.text, f"stiffness slider 200 % reaches the controller: {c.panel.lbl_stiff.text}")
+        yield
+        self._check(ok and c.panel.lbl_stiff.text == "200 N*m/rad", f"stiffness slider 200 % reaches the controller: {c.panel.lbl_stiff.text}")
         c.panel.stiff_slider.model.set_value(100.0)
         c.objects.delete_all()
         ok = yield from self._wait(lambda: c.haptic.contact() == 0.0, 5.0)
         yield from self._wait(lambda: False, 0.5)
         e = c.haptic_error()
-        self._check(ok and float(np.max(np.abs(e))) < 0.005 and c.panel.lbl_activity.text == "Free",
+        self._check(ok and float(np.max(np.abs(e))) < 0.005 and c.panel.lbl_contact.text == "Free",
                     f"box removed: the sim arm rejoins the robot ({float(np.max(np.abs(e))):.4f} rad), panel 'Free'")
         # The timeline's Stop destroys the arm's physics handle: the twin must not crash, must say so,
         # and must recover on Play.

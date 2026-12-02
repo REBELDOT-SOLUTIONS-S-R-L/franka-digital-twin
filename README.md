@@ -139,8 +139,9 @@ The *FR3 Twin* panel is docked right of the viewport. Its parts, top to bottom:
 3. Move the arm by hand. The simulated arm mirrors it. Where a fixed object blocks the simulated arm, the real arm
    is pushed back toward it, so you feel the object. Movable objects get pushed away instead.
 4. **Stiffness** scales the spring from 0 to 400 %. 100 % (the default) is 100 N·m/rad on joints 1–4, a soft wall
-   you can push through. The bar and *Contact* show how far into an object you are; the robot's line shows its
-   spring level and torque.
+   you can push through; the value next to the slider is the stiffness of joints 1–4. The red bar is the robot's
+   torque (full = 20 N·m), and *Contact* shows how far into an object you are. A warning appears only when the
+   robot's spring is off (simulation stopped, no data, sim and robot too far apart).
 
 How it works:
 - Each frame the twin sends **sim arm − real arm** to `/fr3_haptic_controller/error`. The "real arm" here is the
