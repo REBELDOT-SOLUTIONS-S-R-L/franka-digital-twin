@@ -97,6 +97,8 @@ class Commander(Node):
         self.start_tolerance = p("start_tolerance", 0.01).value
         self.tracking_tolerance = p("tracking_tolerance", 0.10).value
         self.gripper_max_effort = p("gripper_max_effort", 20.0).value
+        # franka_gripper refuses widths above the hand's measured maximum (~79.8 mm): "open" means this
+        self.gripper_max_finger = p("gripper_max_finger", 0.0395).value
         self.follow_topic = p("follow_topic", "/fr3_arm_controller/joint_trajectory").value
         self.follow_rate = p("follow_rate", 10.0).value
         self.follow_timeout = p("follow_timeout", 0.5).value
@@ -509,7 +511,7 @@ class Commander(Node):
 
     def _send_gripper(self, finger: float) -> None:
         goal = self._gc.Goal()
-        goal.command.position = float(finger)  # franka_gripper: per-finger position (width / 2)
+        goal.command.position = float(min(finger, self.gripper_max_finger))  # franka_gripper: per finger (width / 2)
         goal.command.max_effort = float(self.gripper_max_effort)
         future = self.gripper_client.send_goal_async(goal)
         future.add_done_callback(self._on_gripper_accepted)

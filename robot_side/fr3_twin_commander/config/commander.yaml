@@ -13,6 +13,7 @@ twin_commander:
     start_tolerance: 0.01         # rad: robot must still be at the plan's start
     tracking_tolerance: 0.10      # rad: deviation from the plan that cancels the motion
     gripper_max_effort: 20.0      # N grasp force when closing on an object
+    gripper_max_finger: 0.0395    # m per finger: "open"; franka_gripper refuses more than its max width (~79.8 mm)
     # Live follow (twin target streamed to fr3_arm_controller's joint_trajectory topic)
     follow_topic: /fr3_arm_controller/joint_trajectory
     follow_rate: 10.0             # Hz: how often a new target is planned, checked and streamed
