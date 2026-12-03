@@ -84,15 +84,17 @@ ros2:
     enabled: true
     topics:
       - /tracking/joint_states        # fr3_state_publisher (read-only)
-      - /franka/joint_states          # franka_ros2 arm (when the commander stack runs)
-      - /franka_gripper/joint_states  # franka_ros2 gripper
+      # franka_ros2 (the fr3twin stack) through twin_relay, never the driver's own topics: a Wi-Fi
+      # stall would block the driver's publishers and starve the commander on the robot PC.
+      - /twin_relay/franka/joint_states
+      - /twin_relay/franka_gripper/joint_states
 
 # "Move, then confirm": pose a target arm in the twin; fr3_twin_commander on rebelfranka
 # plans and checks it from the measured robot state and executes it after Arm + Execute.
 commander:
   enabled: true
   namespace: /twin_commander
-  state_topics: [/tracking/joint_states, /franka/joint_states, /franka_gripper/joint_states]
+  state_topics: [/tracking/joint_states, /twin_relay/franka/joint_states, /twin_relay/franka_gripper/joint_states]
   target_prim: /World/fr3_target
   gripper_prim: /World/gripper_target   # draggable / snappable copy of the hand
   path_prim: /World/plan_path

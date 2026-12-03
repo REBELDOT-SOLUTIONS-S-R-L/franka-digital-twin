@@ -93,6 +93,7 @@ Controller side: `/fr3_arm_controller/follow_joint_trajectory` (franka_ros2 `fr3
 ```bash
 export ROS_DOMAIN_ID=77   # never 0: mock_robot refuses the robot's domain
 ros2 run fr3_twin_commander mock_robot &
+ros2 run fr3_twin_commander relay &          # the twin reads the robot through /twin_relay/...
 ros2 launch fr3_twin_commander commander.launch.py dry_run:=false
 ros2 run fr3_twin_commander check --expect-motion
 ```

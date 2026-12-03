@@ -33,7 +33,7 @@ from sensor_msgs.msg import JointState
 
 from fr3_twin_commander.kinematics import ARM_JOINTS
 
-BROADCASTER = "/franka_robot_state_broadcaster"
+BROADCASTER = "/twin_relay/franka_robot_state_broadcaster"  # via twin_relay on the robot PC
 JOINT_LIMIT = np.array([87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0])  # N*m, FR3 torque limits
 EXT_FULL = np.array([20.0, 20.0, 20.0, 20.0, 8.0, 8.0, 5.0])        # N*m external torque shown fully red (= haptic max torque)
 EXT_NOISE = 0.5        # N*m: smaller external torques are shown as none (estimate noise)

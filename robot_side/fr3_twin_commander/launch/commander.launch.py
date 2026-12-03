@@ -24,5 +24,8 @@ def generate_launch_description():
             name="twin_commander",
             parameters=[params, {"dry_run": ParameterValue(LaunchConfiguration("dry_run"), value_type=bool)}],
             output="screen",
+            # Its status and plans go to the twin over Wi-Fi: send them from a separate thread, so a
+            # Wi-Fi stall cannot block the executor that watches the robot's joint states.
+            additional_env={"RMW_FASTRTPS_PUBLICATION_MODE": "ASYNCHRONOUS"},
         ),
     ])

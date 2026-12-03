@@ -5,7 +5,8 @@
 
 Starts franka_ros2's driver (ros2_control_node + FrankaHardwareInterface), the gripper,
 the joint-state and robot-state broadcasters, robot_state_publisher, joint_state_publisher
-(arm + gripper on /joint_states) and fr3_twin_commander. MoveIt and RViz are not started.
+(arm + gripper on /joint_states), fr3_twin_commander and twin_relay (the driver's topics for the
+twin, so a Wi-Fi stall cannot block the driver's publishers). MoveIt and RViz are not started.
 
 Every arm controller is loaded; only the one for `mode` is activated. Change the mode later
 with the commander (`fr3twin mode ...` or the twin's panel), which switches controllers
@@ -79,6 +80,7 @@ def _setup(context):
         _launch("load_gripper", "franka_gripper", "gripper.launch.py", robot_ip=robot_ip,
                 use_fake_hardware=str(fake).lower(), namespace=""),
         _launch(None, "fr3_twin_commander", "commander.launch.py", dry_run=arg("dry_run")),
+        Node(package="fr3_twin_commander", executable="relay", output="both"),
         _launch("foxglove", "fr3_foxglove", "foxglove.launch.py"),
         _launch("cameras", "fr3_cameras", "cameras.launch.py"),
     ]

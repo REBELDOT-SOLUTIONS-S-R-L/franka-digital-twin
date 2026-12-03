@@ -36,7 +36,7 @@ class HapticLink:
         self.node = node
         self.error_pub = node.create_publisher(JointState, f"{NS}/error", 1)
         self.scale_pub = node.create_publisher(Float64, f"{NS}/stiffness_scale", LATCHED)
-        node.create_subscription(Float64MultiArray, f"{NS}/status", self._on_status, 1)
+        node.create_subscription(Float64MultiArray, f"/twin_relay{NS}/status", self._on_status, 1)  # via twin_relay
         self.scale = 1.0
         self.error: np.ndarray | None = None   # last error sent
         self.sent = 0

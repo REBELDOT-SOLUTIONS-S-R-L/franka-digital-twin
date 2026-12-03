@@ -150,8 +150,12 @@ Gotcha: `timeout … ros2 run` leaves the C++ node orphaned. Kill it by PID.
 | `/franka/joint_states` | B | 1 kHz | arm joints |
 | `/franka_gripper/joint_states` | B | lower | finger joints |
 | `/joint_states` | B | ~30 Hz | arm + gripper merged |
+| `/twin_relay/franka/joint_states`, `/twin_relay/franka_gripper/joint_states`, `/twin_relay/franka_robot_state_broadcaster/*`, `/twin_relay/fr3_haptic_controller/status` | B | ≤ 100 Hz | the same, republished by `twin_relay` for machines on the network |
 
 Tips:
+- **From another machine, subscribe to `/twin_relay/...`, never to the driver's topics.** Over Wi-Fi, a stall blocks
+  the sending thread (measured: up to 1.6 s), and every local subscriber of that topic starves with it. On
+  `/franka/joint_states` that is the commander, which then stops the motion ("robot joint states stopped arriving").
 - Subscribe with **depth 1** (keep newest) and drive your simulator from the latest message. Robot states arrive faster than a simulator ticks.
 - Python decoding the 1 kHz `/franka/joint_states` costs about half a CPU core. Prefer `/joint_states` (30 Hz) for display.
 - To support both modes, subscribe to all of them and take whichever is live. The Isaac twin does this (`config/twin.yaml → ros2.mirror.topics`).
