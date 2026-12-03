@@ -11,6 +11,12 @@ table:
   leg_inset: 0.03
   color: [0.92, 0.92, 0.92]
   position_xy: [0.0, 0.0] # table centre in the world
+  # Second table in front of the robot (+x), same height and look, its back edge against this
+  # table's front edge. Size not measured yet: set it here. Remove the block if it goes away.
+  front:
+    size_x: 0.74
+    size_y: 0.74
+    offset_y: 0.0         # its centre's y relative to this table's centre
 
 robot:
   usd: assets/fr3/fr3.usd

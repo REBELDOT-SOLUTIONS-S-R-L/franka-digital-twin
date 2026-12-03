@@ -1,6 +1,7 @@
 """Franka Research 3 digital twin: Isaac Sim scene with the ROS 2 bridge enabled.
 
-Scene: floor, white 74 x 74 cm table (75 cm high), FR3 + Franka Hand bolted on top.
+Scene: floor, white 74 x 74 cm table (75 cm high), FR3 + Franka Hand bolted on top, and a second
+table in front of it (config/twin.yaml table.front).
 ROS 2 (all under the `ros2.namespace`, default /isaac, so it never touches the real
 robot's topics):
   /isaac/joint_states   sensor_msgs/JointState  out  simulated joint positions/velocities/efforts
@@ -107,24 +108,35 @@ tx, ty = t["position_xy"]
 top_z = t["height"]
 white = np.array(t["color"])
 UsdGeom.Xform.Define(stage, "/World/table")
-FixedCuboid(
-    prim_path="/World/table/top",
-    name="table_top",
-    position=np.array([tx, ty, top_z - t["top_thickness"] / 2.0]),
-    scale=np.array([t["size_x"], t["size_y"], t["top_thickness"]]),
-    color=white,
-)
-leg_h = top_z - t["top_thickness"]
-off_x = t["size_x"] / 2.0 - t["leg_inset"] - t["leg_size"] / 2.0
-off_y = t["size_y"] / 2.0 - t["leg_inset"] - t["leg_size"] / 2.0
-for i, (sx, sy) in enumerate([(1, 1), (1, -1), (-1, 1), (-1, -1)]):
+
+
+def build_table(path: str, cx: float, cy: float, size_x: float, size_y: float) -> None:
+    """Top + four square legs, same height and look as the robot's table."""
     FixedCuboid(
-        prim_path=f"/World/table/leg_{i}",
-        name=f"table_leg_{i}",
-        position=np.array([tx + sx * off_x, ty + sy * off_y, leg_h / 2.0]),
-        scale=np.array([t["leg_size"], t["leg_size"], leg_h]),
+        prim_path=f"{path}/top",
+        name=path.replace("/", "_") + "_top",
+        position=np.array([cx, cy, top_z - t["top_thickness"] / 2.0]),
+        scale=np.array([size_x, size_y, t["top_thickness"]]),
         color=white,
     )
+    leg_h = top_z - t["top_thickness"]
+    off_x = size_x / 2.0 - t["leg_inset"] - t["leg_size"] / 2.0
+    off_y = size_y / 2.0 - t["leg_inset"] - t["leg_size"] / 2.0
+    for i, (sx, sy) in enumerate([(1, 1), (1, -1), (-1, 1), (-1, -1)]):
+        FixedCuboid(
+            prim_path=f"{path}/leg_{i}",
+            name=path.replace("/", "_") + f"_leg_{i}",
+            position=np.array([cx + sx * off_x, cy + sy * off_y, leg_h / 2.0]),
+            scale=np.array([t["leg_size"], t["leg_size"], leg_h]),
+            color=white,
+        )
+
+
+build_table("/World/table", tx, ty, t["size_x"], t["size_y"])
+if t.get("front"):  # second table in front of the robot, touching this one's front edge
+    ft = t["front"]
+    UsdGeom.Xform.Define(stage, "/World/table/front")
+    build_table("/World/table/front", tx + (t["size_x"] + ft["size_x"]) / 2.0, ty + ft.get("offset_y", 0.0), ft["size_x"], ft["size_y"])
 
 # --------------------------------------------------------------------------- Robot
 r = cfg["robot"]
