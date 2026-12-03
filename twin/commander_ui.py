@@ -311,6 +311,7 @@ class TwinCommander:
     LAG_SHOW = (0.03, 0.01)     # rad / m: in Follow the target arm shows once the robot lags this much
 
     def __init__(self, stage, cfg: dict, usd_path: str, world_T_base: np.ndarray, urdf_path: str, q_init: np.ndarray):
+        from twin.external_objects import ExternalObjects
         from twin.forces import ForceOverlay
         from twin.haptic import HapticLink
         from twin.panel import Panel
@@ -340,6 +341,7 @@ class TwinCommander:
         self.link = CommanderLink(c["namespace"], c["state_topics"])
         self.haptic = HapticLink(self.link.node)
         self.forces = ForceOverlay(stage, self.link.node, cfg["robot"]["prim_path"], world_T_base, self.model)
+        self.external = ExternalObjects(stage, self.link.node, world_T_base, self.link.note)
         self.sim_joints = None           # set by twin_sim: () -> simulated arm joints (7)
         self.sim_targets = None          # set by twin_sim: () -> their drive targets (the mirrored real arm)
         self.sim_state = lambda: "playing"  # set by twin_sim: "playing" | "paused" | "stopped"
@@ -560,6 +562,7 @@ class TwinCommander:
     # -------------------------------------------------------------- per frame
     def update(self) -> None:
         self.link.spin()
+        self.external.update()
         self._reconcile_mode()
         if not self.synced_once and self.link.q_real is not None:
             self.synced_once = True

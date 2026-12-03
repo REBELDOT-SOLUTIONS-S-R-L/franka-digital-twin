@@ -399,6 +399,46 @@ class SelfTest:
         self._check(len(objs.paths()) == 1, f"Delete selected removes only the selected object: {objs.paths()}")
         objs.delete_all()
         self._check(not objs.paths() and c.stage.GetPrimAtPath(ROOT), "Delete all empties /World/objects")
+        # Objects drawn by other programs (/twin/objects): a sphere and a short-lived cylinder.
+        from builtin_interfaces.msg import Duration
+        from visualization_msgs.msg import Marker, MarkerArray
+
+        from twin.external_objects import TOPIC
+
+        pub_obj = link.node.create_publisher(MarkerArray, TOPIC, 10)
+
+        def marker(i, kind, xyz, size, rgb, life=0.0, action=Marker.ADD):
+            m = Marker(ns="selftest", id=i, type=kind, action=action)
+            m.header.frame_id = "fr3_link0"
+            # floats only: the bundled message code aborts the process on an int field
+            m.pose.position.x, m.pose.position.y, m.pose.position.z = map(float, xyz)
+            m.pose.orientation.w = 1.0
+            m.scale.x, m.scale.y, m.scale.z = map(float, size)
+            m.color.r, m.color.g, m.color.b, m.color.a = (*map(float, rgb), 1.0)
+            m.lifetime = Duration(sec=int(life), nanosec=int((life % 1) * 1e9))
+            return m
+
+        def world_pos(path):
+            return np.array(UsdGeom.Xformable(c.stage.GetPrimAtPath(path)).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation())
+
+        ball_base, tube_base = np.array([0.30, -0.08, 0.03]), np.array([0.28, 0.19, 0.05])
+        pub_obj.publish(MarkerArray(markers=[marker(0, Marker.SPHERE, ball_base, (0.06,) * 3, (1, 0.85, 0)),
+                                             marker(1, Marker.CYLINDER, tube_base, (0.04, 0.04, 0.10), (0.4,) * 3, life=1.0)]))
+        ok = yield from self._wait(lambda: len(c.external.paths()) == 2, 3.0)
+        paths = c.external.paths()
+        if ok:
+            err = max(float(np.linalg.norm(world_pos(p) - (c.world_T_base @ np.r_[b, 1.0])[:3]))
+                      for p, b in zip(paths, (ball_base, tube_base)))
+            scale = UsdGeom.Xformable(c.stage.GetPrimAtPath(paths[1])).GetOrderedXformOps()[2].Get()
+            ok = (err < 1e-4 and abs(scale[2] - 0.10) < 1e-6 and not objs.paths()
+                  and not any(c.stage.GetPrimAtPath(p).HasAPI(UsdPhysics.CollisionAPI) for p in paths))
+        self._check(ok, f"{TOPIC}: sphere + cylinder drawn at their base-frame poses, no colliders, not scene objects: {paths}")
+        pub_obj.publish(MarkerArray(markers=[marker(0, Marker.SPHERE, ball_base, (0.06,) * 3, (1, 0.85, 0), action=Marker.DELETE)]))
+        ok = yield from self._wait(lambda: len(c.external.paths()) == 1, 3.0)
+        ok2 = yield from self._wait(lambda: not c.external.paths(), 3.0)
+        self._check(ok and ok2 and not c.stage.GetPrimAtPath(paths[0] if paths else "/x"),
+                    f"{TOPIC}: DELETE removes the sphere; the cylinder disappears after its 1 s lifetime")
+        link.node.destroy_publisher(pub_obj)
         if not c.settings.get("/app/window/hideUi") and os.environ.get("TWIN_EXPECT_PHYSICS_UI"):
             enabled = omni.kit.app.get_app().get_extension_manager().is_extension_enabled("omni.physx.ui")
             self._check(enabled, "physics authoring UI (omni.physx.ui: Add > Physics menus) is enabled")

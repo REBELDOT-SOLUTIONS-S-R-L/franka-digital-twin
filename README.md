@@ -39,6 +39,8 @@ STOP brakes and disarms in every mode; in Freedrive and Haptic it switches to Mo
   - *Sim contacts* (Haptic only): one disk per contact zone (points within 8 cm merge). Size and colour follow the
     torque the robot pushes back with (red = 20 N·m), also shown as a slider under the legend.
 - **Messages:** last six, newest first.
+- **Objects from other programs:** spheres, cylinders and boxes published on `/twin/objects`
+  (`visualization_msgs/MarkerArray`, base frame) are drawn without colliders and vanish 2 s after the last update.
 
 ## Haptic
 
