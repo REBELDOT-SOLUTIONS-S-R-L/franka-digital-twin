@@ -23,6 +23,8 @@ fi
 import socket
 for port, name in ((49100, "CloudXR signalling / Isaac Sim WebRTC"), (48322, "CloudXR web client")):
     with socket.socket() as sock:
+        # only a listening socket counts: connections of a runtime just stopped linger (TIME_WAIT) for a minute
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(("0.0.0.0", port))
         except OSError:

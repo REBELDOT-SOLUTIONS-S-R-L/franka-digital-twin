@@ -33,9 +33,8 @@ from pxr import Gf, UsdGeom, Vt
 from twin.ar_calib import fit_yaw, nudge, rot_z, table_corners, transform
 from twin.ar_grab import Grabber
 from twin.ar_input import Hands
-from twin.ar_panel import Button, HeadsetPanel
+from twin.ar_panel import Button, HeadsetPanel, Section
 from twin.ar_robot_cal import RobotCalibration
-from twin.ar_robot_page import RobotPage
 
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEVICE_FILE = os.path.join(PROJECT, "config", "xr_device.yaml")
@@ -139,27 +138,43 @@ class ArView:
         self._capture = os.environ.get("TWIN_XR_CAPTURE")  # save one headset frame there after 3 s (tests)
         scene = lambda: self.mode == "scene"  # noqa: E731
         robot = lambda: self.robot_cal is not None  # noqa: E731
-        self.ar_buttons = [
-            Button("calibrate", "Table cal", self.toggle_table_calibration),
-            Button("page_robot", "Robot page >", self.show_robot_page, robot),
-            Button("robot", "Robot cal", self.toggle_robot_calibration, robot),
-            Button("next", "Next pose", self.next_pose, lambda: self.robot_active),
-            Button("tables", "Tables: on", self.toggle_tables),
-            Button("mode", "Move: scene", self.toggle_mode),
-            Button("save", "Save", self.save),
-            Button("undo", "Undo", self.undo, lambda: self.step is not None or self.robot_active),
-            Button("left", "Left", lambda: self.adjust(right=-1)),
-            Button("right", "Right", lambda: self.adjust(right=1)),
-            Button("near", "Nearer", lambda: self.adjust(forward=-1)),
-            Button("far", "Farther", lambda: self.adjust(forward=1)),
-            Button("up", "Up", lambda: self.adjust(up=1)),
-            Button("down", "Down", lambda: self.adjust(up=-1)),
-            Button("turn_l", "Turn L", lambda: self.move_scene(yaw=STEP_YAW), scene),
-            Button("turn_r", "Turn R", lambda: self.move_scene(yaw=-STEP_YAW), scene),
-        ]
-        self.robot_page = RobotPage(self, commander) if commander is not None else None
         self.page = "ar"
-        self.panel = HeadsetPanel(stage, self.ar_buttons)
+        self.tabs = Section(None, 4, [[
+            Button("tab_ar", "AR view", self.show_ar_page, active=lambda: self.page == "ar"),
+            Button("tab_robot", "Robot", self.show_robot_page, robot, active=lambda: self.page == "robot"),
+            Button("stop", "STOP", self.stop_robot, robot, span=2, tone="danger"),
+        ]])
+        ar_page = [
+            [self.tabs],
+            [Section("Calibration", 4, [
+                [Button("calibrate", "Table cal", self.toggle_table_calibration),
+                 Button("robot", "Robot cal", self.toggle_robot_calibration, robot, active=lambda: self.robot_active),
+                 Button("next", "Next pose", self.next_pose, lambda: self.robot_active),
+                 Button("undo", "Undo", self.undo, lambda: self.step is not None or self.robot_active)],
+                [Button("mode", "Dot adjust: off", self.toggle_mode, span=2, active=lambda: self.mode == "dot"),
+                 Button("save_dot", "Save dot", self.save_dot, span=2)],
+            ])],
+            [Section("Scene", 4, [
+                [Button("left", "Left", lambda: self.adjust(right=-1)),
+                 Button("right", "Right", lambda: self.adjust(right=1)),
+                 Button("near", "Nearer", lambda: self.adjust(forward=-1)),
+                 Button("far", "Farther", lambda: self.adjust(forward=1))],
+                [Button("up", "Up", lambda: self.adjust(up=1)),
+                 Button("down", "Down", lambda: self.adjust(up=-1)),
+                 Button("turn_l", "Turn L", lambda: self.move_scene(yaw=STEP_YAW), scene),
+                 Button("turn_r", "Turn R", lambda: self.move_scene(yaw=-STEP_YAW), scene)],
+                [Button("tables", "Tables: on", self.toggle_tables, span=2, active=lambda: self.show_tables),
+                 Button("save_layout", "Save layout", self.save_layout, lambda: self.objects is not None, span=2)],
+            ], key="sec_scene")],
+        ]
+        pages = {"ar": ar_page}
+        self.robot_page = None
+        if commander is not None:
+            from twin.ar_robot_page import RobotPage  # needs the commander's ROS modules
+            self.robot_page = RobotPage(self, commander)
+            pages["robot"] = self.robot_page.sections
+        self.commander = commander
+        self.panel = HeadsetPanel(stage, pages, "ar")
         self._build_window()
         print("[twin] AR: profile requested; open the CloudXR client on the headset and pick AR", flush=True)
 
@@ -204,11 +219,17 @@ class ArView:
     def show_robot_page(self) -> None:
         if self.robot_page is not None:
             self.page = "robot"
-            self.panel.set_buttons(self.robot_page.buttons)
+            self.panel.set_page("robot")
 
     def show_ar_page(self) -> None:
         self.page = "ar"
-        self.panel.set_buttons(self.ar_buttons)
+        self.panel.set_page("ar")
+
+    def stop_robot(self) -> None:
+        if self.robot_active:
+            self.robot_cal.stop_motion(quiet=True)
+        if self.commander is not None:
+            self.commander.stop()
 
     def toggle_robot_calibration(self) -> None:
         if self.robot_cal is None:
@@ -240,10 +261,11 @@ class ArView:
 
     def toggle_mode(self) -> None:
         self.mode = "dot" if self.mode == "scene" else "scene"
-        self.panel.set_label("mode", f"Move: {self.mode}")
+        self.panel.set_label("mode", f"Dot adjust: {'on' if self.mode == 'dot' else 'off'}")
+        self.panel.set_label("sec_scene", "Scene (arrows move the dot)" if self.mode == "dot" else "Scene")
         if self.mode == "dot":
             self.status = ("Hold your right index finger up in front of you and move the cyan dot onto its tip "
-                           "with the arrows. Then Save and calibrate again.")
+                           "with the Scene arrows. Then Save dot and calibrate again.")
         else:
             self.status = "Calibrated." if self.calibrated else "Not calibrated."
 
@@ -271,11 +293,15 @@ class ArView:
                     "# and the controller's tip in its grip frame (m), measured by the robot calibration.\n")
             yaml.safe_dump(data, f)
 
-    def save(self) -> None:
+    def save_dot(self) -> None:
         self.save_device()
-        n = self.objects.save() if self.objects is not None else 0
-        self.status = f"Saved the dot offset{f' and {n} objects (config/objects.yaml)' if self.objects else ''}."
+        self.status = "Saved the dot offset (config/xr_device.yaml)."
         print(f"[twin] AR: {self.status}", flush=True)
+
+    def save_layout(self) -> None:
+        if self.objects is not None:
+            self.status = f"Saved {self.objects.save()} objects (config/objects.yaml)."
+            print(f"[twin] AR: {self.status}", flush=True)
 
     # ------------------------------------------------------------------ calibration
     def start_calibration(self, source: str = "hand") -> None:
@@ -425,15 +451,14 @@ class ArView:
         self._signs(right, robot)
         self.panel.show(display)
         if display:
-            if self.page == "robot":
-                self.panel.status = self.robot_page.status()
+            self.panel.set_label("calibrate", "Cancel" if self.step is not None else "Table cal")
+            self.panel.set_label("robot", "Finish" if robot else "Robot cal")
+            self.panel.set_label("next", "Stop move" if robot and self.robot_cal.motion is not None else "Next pose")
+            self.panel.set_label("tables", f"Tables: {'on' if self.show_tables else 'off'}")
+            if self.robot_page is not None:
                 for key, text in self.robot_page.labels().items():
                     self.panel.set_label(key, text)
-            else:
-                self.panel.status = self.status
-                self.panel.set_label("calibrate", "Cancel" if self.step is not None else "Table cal")
-                self.panel.set_label("robot", "Finish" if robot else "Robot cal")
-                self.panel.set_label("next", "STOP" if robot and self.robot_cal.motion is not None else "Next pose")
+            self.panel.status = self.robot_page.status() if self.page == "robot" else self.status
             busy = self.panel.update(self.hands.head, self.hands.hands)
             if self.robot_page is not None and self.step is None and not robot:  # the target gripper first
                 free = {s: (None if s in busy else h) for s, h in self.hands.hands.items()}

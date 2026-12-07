@@ -58,6 +58,7 @@ class Grabber:
     def __init__(self, stage):
         self.stage = stage
         self.held = {}     # side -> (path, object pose in the hand's frame)
+        self.last = None   # the object grabbed last (the panel's "Delete last")
         self.two = None    # (path, centre0, span0, R0, t0, scale0) while both hands hold one object
         self._was = {}     # side -> grabbing last frame
 
@@ -142,6 +143,7 @@ class Grabber:
         H[:3, :3], H[:3, 3] = h.rot, h.grip
         O[:3, :3], O[:3, 3] = R, t
         self.held[side] = (path, np.linalg.inv(H) @ O)
+        self.last = path
 
     def _start_two(self, path, hands) -> None:
         R, t, s = self._get(path)

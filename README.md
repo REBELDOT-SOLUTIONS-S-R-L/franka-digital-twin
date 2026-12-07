@@ -100,18 +100,21 @@ press **Connect**. `xr` and the WebRTC stream (`./run.sh`) both use port 49100, 
 **Panel.** A panel appears low and to the left of where you look, and stays there. Pinch it anywhere (or hold
 a controller's grip button or trigger on it) to carry it elsewhere; the client's **Start** button brings it back
 in front of you. Press a button by pushing it with a fingertip or the controller's tip (cyan dot), or by
-pinching / pulling the trigger on it. AR page: *Table cal* (*Cancel*), *Robot page >*, *Robot cal* (*Finish*),
-*Next pose* (*STOP* while the robot moves), *Tables: on / off* (`xr.show_tables`), *Move: scene / dot*, *Save*,
-*Undo* (drops the last point or touch), arrows (relative to where you look; 5 mm) and *Turn L / R* (0.5°).
+pinching / pulling the trigger on it. Green marks what is on (the current page, mode, toggles), grey what is
+unavailable. The top row has the pages (*AR view*, *Robot*) and *STOP*.
+- *AR view*: **Calibration** (*Table cal* / *Cancel*, *Robot cal* / *Finish*, *Next pose*, *Undo*,
+  *Dot adjust*, *Save dot*) and **Scene** (arrows relative to where you look, 5 mm; *Turn L / R*, 0.5°;
+  *Tables: on / off*, `xr.show_tables`; *Save layout*).
+- *Robot*: the desktop "FR3 Twin" panel's controls (Kit's own windows do not reach the headset). **Mode**
+  (the five modes, *Start / Pause follow*, *Grip open / close*), **Plan** (*Plan*, *Preview*, *Execute*: press
+  twice, *Confirm!*; *Sync target*; Plan mode only), **Haptic stiffness** (-/+ 25 %), **Forces** (show, kind,
+  sim contacts) and **Scene objects** (add, *Fixed*, delete last grabbed / all, *Save layout*). Settings it
+  shares with the desktop panel change there too. In Plan and Follow, grab the orange target gripper with the
+  controller (grip or trigger) to move it. The status line shows LIVE / DRY RUN, mode, state, gripper width
+  and the robot stack's last message.
 
-**Robot page.** The desktop "FR3 Twin" panel's controls (Kit's own windows do not reach the headset): the modes
-(the current one marked `>`), *Sync target*, *STOP*, *Plan*, *Preview*, *Execute* (press twice: *Confirm!*),
-*Start / Pause follow*, *Grip open / close*, *Robot cal*. In Plan and Follow, grab the orange target gripper
-with the controller (grip or trigger) to move it (*Grab: off* turns that off). The status line shows LIVE /
-DRY RUN, mode, state, gripper width and the robot stack's last message.
-
-**Fingertip dot (once per headset).** If the cyan dot does not sit on your real fingertip, switch to
-*Move: dot*, hold the right index finger up in front of you and move the dot onto its tip, then *Save*
+**Fingertip dot (once per headset).** If the cyan dot does not sit on your real fingertip, turn on
+*Dot adjust*, hold the right index finger up in front of you and move the dot onto its tip, then *Save dot*
 (`config/xr_device.yaml`). The offset applies to calibration, buttons and grabbing; calibrate again after.
 
 **Table calibration.** Starts with the session: an orange dot marks a corner of the virtual robot table.
@@ -135,6 +138,6 @@ touches are plenty. *Next pose* refuses while a hand or controller (other than t
 robot in freedrive and move it by hand instead.
 
 **Objects.** Pinch inside a scene object (or hold a controller's grip button or trigger) to pick it up; it follows your
-hand until you let go. Pinch it with the other hand too and pull apart / together to scale it. *Save* also
+hand until you let go. Pinch it with the other hand too and pull apart / together to scale it. *Save layout*
 writes the object layout. `logs/xr_status.json` shows what the headset reports (hands, head, panel).
 Settings: `xr` in `config/twin.yaml` (calibration points, hidden prims, near plane, resolution).
