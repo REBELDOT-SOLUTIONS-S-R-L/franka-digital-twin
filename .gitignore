@@ -5,5 +5,10 @@ __pycache__/
 *.pyc
 # Run logs (screenshots referenced by the README are kept)
 logs/*.log
+logs/xr_*
 # Local machine addresses (see site.env.example)
 site.env
+# CloudXR runtime, its venv and web client (./run.sh xr-runtime)
+.cache/
+# This headset's measured hand offset (AR panel: Save)
+config/xr_device.yaml

@@ -32,7 +32,11 @@ parser.add_argument(
     "--livestream", type=int, choices=(0, 1, 2), default=0,
     help="WebRTC streaming: 1 = reachable at $PUBLIC_IP (Isaac Sim WebRTC Streaming Client), 2 = private/local network",
 )
+parser.add_argument("--xr", action="store_true",
+                    help="AR view in a headset through the CloudXR runtime (./run.sh xr-runtime, then ./run.sh xr)")
 args = parser.parse_args()
+if args.xr and args.livestream:
+    sys.exit("--xr and --livestream both need port 49100 (CloudXR / WebRTC): use one.")
 
 if not os.environ.get("ROS_DISTRO"):
     sys.exit("ROS 2 environment not set. Start the twin with ./run.sh (it configures Isaac Sim's bundled Jazzy libraries).")
@@ -45,6 +49,13 @@ if args.livestream:
         extra_args += [f"--/app/livestream/publicEndpointAddress={os.environ.get('PUBLIC_IP', '127.0.0.1')}",
                        "--/app/livestream/port=49100"]
     extra_args += ["--enable", "omni.services.livestream.nvcf"]
+if args.xr:
+    if not os.environ.get("XR_RUNTIME_JSON"):
+        sys.exit("XR_RUNTIME_JSON is not set: start the CloudXR runtime (./run.sh xr-runtime) and launch with ./run.sh xr.")
+    # read at startup; GL interop lets Kit's OpenXR swapchain render without a window
+    extra_args += ["--/app/xr/enabled=true", "--/renderer/gpuEnumeration/glInterop/enabled=true",
+                   # load textures whole: streaming keeps the headset panel's text at an unreadable low mip
+                   "--/rtx-transient/resourcemanager/enableTextureStreaming=false"]
 app_config = {"headless": args.headless or bool(args.livestream), "width": 1600, "height": 900, "extra_args": extra_args}
 if args.livestream:
     # Streaming needs a headless app, and SimulationApp hides the whole Isaac Sim UI
@@ -70,6 +81,11 @@ if not args.headless:
     # part of the full Isaac Sim app, not of the Python experience SimulationApp starts.
     enable_extension("omni.physx.bundle")
     simulation_app.update()
+
+if args.xr:
+    from twin.ar import enable_xr  # noqa: E402
+
+    enable_xr(simulation_app)
 
 import omni.graph.core as og  # noqa: E402
 from isaacsim.core.api import World  # noqa: E402
@@ -343,6 +359,13 @@ if commander is not None and os.environ.get("TWIN_COMMANDER_SELFTEST"):
 
     selftest = SelfTest(commander)
 
+ar = None
+if args.xr:
+    from twin.ar import ArView  # noqa: E402
+
+    ar = ArView(stage, cfg, pivot=np.array(base_pos), objects=commander.objects if commander is not None else None,
+                commander=commander)
+
 world.play()
 wall0, sim0 = time.monotonic(), world.current_time
 import traceback  # noqa: E402
@@ -365,6 +388,14 @@ while simulation_app.is_running():
                 carb.log_error("[twin] panel update failed:\n" + traceback.format_exc())
         if selftest is not None:
             selftest.step()
+    if ar is not None:
+        try:
+            ar.update()
+        except Exception as e:
+            key = (type(e).__name__, str(e))
+            if key not in update_errors:
+                update_errors.add(key)
+                carb.log_error("[twin] AR update failed:\n" + traceback.format_exc())
     ahead = (world.current_time - sim0) - (time.monotonic() - wall0)
     if ahead > 0:
         time.sleep(ahead)
@@ -391,5 +422,7 @@ q = robot.get_joint_positions()
 print("[twin] final joint positions:", {n: round(float(v), 4) for n, v in zip(names, q)}, flush=True)
 if commander is not None:
     commander.shutdown()
+if ar is not None:
+    ar.close()
 carb.log_info("twin_sim exiting")
 simulation_app.close()

@@ -101,3 +101,32 @@ commander:
   target_color: [1.0, 0.4, 0.0]
   target_opacity: 0.5
   gripper_opacity: 0.8
+
+# AR view (./run.sh xr): the headset shows the robot, tables and objects over the real room.
+xr:
+  hide: [/World/ground]   # hidden while the headset is connected (the real floor is the background)
+  show_tables: true       # the virtual tables in the headset (panel button Tables: on / off)
+  near_plane: 0.05        # m
+  resolution: 0.7         # render resolution multiplier per eye
+  # Where the headset's tracking origin (floor, under the headset at session start) sits in the world
+  # before calibration: [x, y, z, yaw deg]. Set it if you always start from the same floor mark.
+  initial_anchor: [0.0, 0.0, 0.0, 0.0]
+  # Points touched with the right index fingertip to register the twin to the room, in world
+  # coordinates (m). Empty = the robot table's four top corners.
+  calibration_points: []
+  #  - {name: "front-left corner", xyz: [0.37, 0.37, 0.75]}
+  # Robot calibration (headset panel: Robot cal, Next pose): touch the end of the robot's closed
+  # fingertips with the right controller's tip at several poses; "Next pose" moves the real robot to
+  # the next one below (plan + execute through the commander; nothing moves in a dry run).
+  robot_calibration:
+    gripper: 0.0                  # per finger (m): closed, so the fingertips meet in one point
+    target: [0.0, 0.0, 0.0095]    # the touched point in the TCP frame: the closed fingertips' end
+    clearance: 0.25               # m: Next pose refuses while a hand or controller is this close to it
+    poses:                        # fr3_joint1..7 (rad); fingertips 0.22-0.49 m above the table, some tilted
+      - [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]
+      - [0.55, -0.35, 0.0, -2.05, 0.0, 1.75, 0.785]
+      - [-0.55, -0.35, 0.0, -2.05, 0.0, 1.75, 0.785]
+      - [0.0, 0.15, 0.0, -2.05, 0.0, 2.2, 0.785]
+      - [0.35, 0.0, 0.0, -2.35, 0.0, 2.35, 0.3]
+      - [0.3, -0.55, 0.0, -2.3, 0.45, 1.45, 1.2]
+      - [-0.3, -0.55, 0.0, -2.3, -0.45, 2.05, 0.3]

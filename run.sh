@@ -28,9 +28,25 @@ case "$MODE" in
         exec "$ISAAC_PYTHON" scripts/twin_sim.py --livestream 1 "$@" ;;
     gui)         need_robot; ros_env; exec "$ISAAC_PYTHON" scripts/twin_sim.py "$@" ;;
     headless)    need_robot; ros_env; exec "$ISAAC_PYTHON" scripts/twin_sim.py --headless "$@" ;;
+    xr)
+        # AR view through CloudXR: the runtime (./run.sh xr-runtime) must be running.
+        need_robot; ros_env
+        CXR_RUN="${CXR_DIR:-$PROJECT_DIR/.cache/cloudxr}/run"
+        alive=false
+        for f in cloudxr.pid monado.pid; do
+            pid="$(cat "$CXR_RUN/$f" 2>/dev/null || true)"
+            if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then alive=true; fi
+        done
+        if [[ "$alive" == false || ! -r "$CXR_RUN/cloudxr.env" ]]; then
+            echo "CloudXR runtime is not running. Start it first in another terminal: ./run.sh xr-runtime" >&2
+            exit 1
+        fi
+        source "$CXR_RUN/cloudxr.env"
+        exec "$ISAAC_PYTHON" scripts/twin_sim.py --xr "$@" ;;
+    xr-runtime)  exec "$PROJECT_DIR/scripts/xr_runtime.sh" "$@" ;;
     build-robot) build_robot ;;
     ros-check)   ros_env --rclpy; exec "$ISAAC_PYTHON" scripts/ros_check.py "$@" ;;
     ros-env)     "$ISAAC_PYTHON" -m twin.ros_env "$@" ;;
     deploy-robot) exec "$PROJECT_DIR/robot_side/deploy.sh" "$@" ;;
-    *) echo "Usage: ./run.sh {sim|gui|headless|build-robot|ros-check|ros-env|deploy-robot} [args]" >&2; exit 2 ;;
+    *) echo "Usage: ./run.sh {sim|gui|headless|xr|xr-runtime|build-robot|ros-check|ros-env|deploy-robot} [args]" >&2; exit 2 ;;
 esac

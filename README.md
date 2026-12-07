@@ -82,3 +82,59 @@ On the workstation:
 ./run.sh headless   # ROS 2 only
 ./run.sh ros-check  # end-to-end ROS 2 test (--mirror: mirror quality)
 ```
+
+## AR (Quest 3 through CloudXR)
+
+The headset shows the twin's robot, tables and objects over the real room. Isaac Sim's AR profile renders the
+background transparent; the ground plane is hidden while the session runs. Everything else in the twin (mirror,
+ghost arm, plan path, forces tint, `/twin/objects`) is drawn as on the desktop.
+
+```bash
+./run.sh xr-runtime   # terminal 1: CloudXR runtime + web client (Isaac Capture, formerly Isaac Teleop, in .cache/)
+./run.sh xr           # terminal 2: the twin with a local window, rendering into the headset (--headless: no window)
+```
+
+In Meta Quest Browser open the URL that `xr-runtime` prints, pick **AR Immersive**, keep the codec on **AV1**, and
+press **Connect**. `xr` and the WebRTC stream (`./run.sh`) both use port 49100, so run one at a time.
+
+**Panel.** A panel appears low and to the left of where you look, and stays there. Pinch it anywhere (or hold
+a controller's grip button or trigger on it) to carry it elsewhere; the client's **Start** button brings it back
+in front of you. Press a button by pushing it with a fingertip or the controller's tip (cyan dot), or by
+pinching / pulling the trigger on it. AR page: *Table cal* (*Cancel*), *Robot page >*, *Robot cal* (*Finish*),
+*Next pose* (*STOP* while the robot moves), *Tables: on / off* (`xr.show_tables`), *Move: scene / dot*, *Save*,
+*Undo* (drops the last point or touch), arrows (relative to where you look; 5 mm) and *Turn L / R* (0.5°).
+
+**Robot page.** The desktop "FR3 Twin" panel's controls (Kit's own windows do not reach the headset): the modes
+(the current one marked `>`), *Sync target*, *STOP*, *Plan*, *Preview*, *Execute* (press twice: *Confirm!*),
+*Start / Pause follow*, *Grip open / close*, *Robot cal*. In Plan and Follow, grab the orange target gripper
+with the controller (grip or trigger) to move it (*Grab: off* turns that off). The status line shows LIVE /
+DRY RUN, mode, state, gripper width and the robot stack's last message.
+
+**Fingertip dot (once per headset).** If the cyan dot does not sit on your real fingertip, switch to
+*Move: dot*, hold the right index finger up in front of you and move the dot onto its tip, then *Save*
+(`config/xr_device.yaml`). The offset applies to calibration, buttons and grabbing; calibrate again after.
+
+**Table calibration.** Starts with the session: an orange dot marks a corner of the virtual robot table.
+Touch that corner of the real table with your right index fingertip, or the right controller's tip if you hold
+one (magenta cross), and hold still; the dot turns yellow and the point records after 1.5 s. Lift away (10 cm)
+and go to the next corner. A point whose distance to the earlier ones does not match the table (±5 cm) is
+rejected. After four corners the twin sits on the real table; fine-tune with *Move: scene*. The controller is
+more precise once *Robot cal* has measured where its tip is. The headset's tracking origin changes every
+session, so calibrate each time, or set `xr.initial_anchor` if you always start from the same floor mark.
+
+**Robot calibration (most precise).** *Robot cal* does not move the robot; it shows a yellow cross at the end
+of the virtual robot's closed fingertips and a magenta one on the right controller. Press *Next pose*: the real
+robot moves to the first pose in `xr.robot_calibration.poses` and closes its gripper (touches are not recorded
+while the gripper reads open; if it is already closed, the first touch can be where the robot is). Touch the
+controller's magenta point to the **real** robot's fingertips' end (touching the virtual one calibrates
+nothing) and hold still 1.5 s. Move away, *Next pose*, touch again, holding the controller at a different angle
+each time. From touches at two robot poses the scene snaps to the fit; from the third touch the controller's tip
+is measured too (saved to `config/xr_device.yaml` on *Finish*, used for table calibration and poking). 4-6
+touches are plenty. *Next pose* refuses while a hand or controller (other than the one on the panel) is within
+25 cm of the gripper; *STOP* stops the robot. It moves only with `fr3twin start --live`; in a dry run, put the
+robot in freedrive and move it by hand instead.
+
+**Objects.** Pinch inside a scene object (or hold a controller's grip button or trigger) to pick it up; it follows your
+hand until you let go. Pinch it with the other hand too and pull apart / together to scale it. *Save* also
+writes the object layout. `logs/xr_status.json` shows what the headset reports (hands, head, panel).
+Settings: `xr` in `config/twin.yaml` (calibration points, hidden prims, near plane, resolution).
